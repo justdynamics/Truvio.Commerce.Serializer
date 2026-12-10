@@ -9,6 +9,16 @@ starts at 1.0.3-beta.
 
 ## Unreleased
 
+### Fixed
+
+- **A table row is compared over the columns its document carries** (#73). A row was
+  reported `updated` on every run, dry run and real, when its document lacked a column the
+  target table has: one serialize leaves out (`UrlPathVisitsCount`), or one a later platform
+  version added (`CurrencyUseCurrencyCodeForFormat`, 169 currency rows of a Swift delivery).
+  The write never set such a column, so nothing changed, but the dry run could not tell a
+  real change to those rows from none. A row is now `skipped` exactly when a write would
+  change nothing, and the per-table checksum lookup is gone.
+
 ### Release procedure
 
 - A release that changes the engine (`src/`) now carries a live strict redelivery as

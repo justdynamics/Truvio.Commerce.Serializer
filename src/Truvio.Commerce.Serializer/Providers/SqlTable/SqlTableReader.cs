@@ -147,8 +147,12 @@ public class SqlTableReader
     /// <summary>
     /// Calculate MD5 checksum for change detection (D-15).
     /// Uses CompareColumns if specified, otherwise all columns except identity columns.
+    /// With <paramref name="carried"/>, only the columns that document row carries count: a
+    /// write sets those and no others, so a column the document does not carry can never be
+    /// a difference (#73).
     /// </summary>
-    public string CalculateChecksum(Dictionary<string, object?> row, TableMetadata metadata)
+    public string CalculateChecksum(
+        Dictionary<string, object?> row, TableMetadata metadata, Dictionary<string, object?>? carried = null)
     {
         IEnumerable<string> columnsToUse;
 
@@ -162,6 +166,13 @@ public class SqlTableReader
         {
             var identitySet = new HashSet<string>(metadata.IdentityColumns, StringComparer.OrdinalIgnoreCase);
             columnsToUse = metadata.AllColumns.Where(c => !identitySet.Contains(c));
+        }
+
+        if (carried != null)
+        {
+            // Not through carried.ContainsKey: the document row's comparer is the caller's.
+            var carriedColumns = new HashSet<string>(carried.Keys, StringComparer.OrdinalIgnoreCase);
+            columnsToUse = columnsToUse.Where(carriedColumns.Contains);
         }
 
         var sortedColumns = columnsToUse.OrderBy(c => c, StringComparer.OrdinalIgnoreCase);

@@ -685,21 +685,15 @@ public class SqlTableProvider : SerializationProviderBase
         }
         else
         {
-            // Build checksum lookup from existing DB rows for skip-on-unchanged detection.
-            // Phase 39 D-17: also capture the full row dict keyed by identity — zero extra
-            // round-trips since we're already enumerating every row here. The merge branch
-            // below needs per-column target values to drive MergePredicate + XmlMergeHelper.
+            // The existing DB rows by identity, for skip-on-unchanged detection and for the
+            // merge branch below, which needs per-column target values (Phase 39 D-17).
             // Engine issue #38: keyed by the same key the MERGE matches on, not by nameColumn, so
             // a payload row is compared with (and merge-filled into) the target row it writes.
-            var existingChecksums = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var existingRowsByIdentity =
                 new Dictionary<string, Dictionary<string, object?>>(StringComparer.OrdinalIgnoreCase);
             foreach (var existingRow in _tableReader.ReadAllRows(metadata.TableName))
             {
-                var identity = _tableReader.GenerateKeyIdentity(existingRow, metadata);
-                var checksum = _tableReader.CalculateChecksum(existingRow, metadata);
-                existingChecksums[identity] = checksum;
-                existingRowsByIdentity[identity] = existingRow;
+                existingRowsByIdentity[_tableReader.GenerateKeyIdentity(existingRow, metadata)] = existingRow;
             }
 
             int autoIdCollisions = 0;
@@ -717,18 +711,21 @@ public class SqlTableProvider : SerializationProviderBase
                 }
 
                 // Content ownership R1: create-only. A row the target already has is left as it is.
-                if (DocumentHeader.IsKeep(rowModes[yamlRow]) && existingChecksums.ContainsKey(identity))
+                if (DocumentHeader.IsKeep(rowModes[yamlRow]) && existingRowsByIdentity.ContainsKey(identity))
                 {
                     skipped++;
                     Log($"  Kept {identity} (onExisting: keep, row exists on target)", log);
                     continue;
                 }
 
-                var incomingChecksum = _tableReader.CalculateChecksum(yamlRow, metadata);
-
-                // Skip if existing row has identical checksum (no actual change)
-                if (existingChecksums.TryGetValue(identity, out var existingChecksum)
-                    && string.Equals(incomingChecksum, existingChecksum, StringComparison.OrdinalIgnoreCase))
+                // Unchanged when every column this document carries already holds its value. The
+                // write sets those columns and no others, so they are all there is to compare: a
+                // column the table has and the document lacks is not a difference (#73).
+                if (existingRowsByIdentity.TryGetValue(identity, out var existingRow)
+                    && string.Equals(
+                        _tableReader.CalculateChecksum(yamlRow, metadata, carried: yamlRow),
+                        _tableReader.CalculateChecksum(existingRow, metadata, carried: yamlRow),
+                        StringComparison.OrdinalIgnoreCase))
                 {
                     skipped++;
                     Log($"  Skipped {identity} (unchanged)", log);
@@ -745,7 +742,7 @@ public class SqlTableProvider : SerializationProviderBase
                 // (here the auto-id) whether or not a nameColumn is set, so the write binds by it.
                 if (identityOnlyPk && naturalKey == null
                     && IdentityPkRelationTables.LooksLikeRelationTable(metadata.TableName)
-                    && existingChecksums.ContainsKey(identity))
+                    && existingRowsByIdentity.ContainsKey(identity))
                 {
                     autoIdCollisions++;
                     if (autoIdCollisions == 1)

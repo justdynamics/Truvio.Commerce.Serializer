@@ -458,6 +458,12 @@ Empty or absent: all non-identity columns are compared. That default is
 usually correct; set `compareColumns` explicitly only when specific
 columns should drive skip-detection (e.g. ignoring audit timestamps).
 
+Either way, only columns the document carries are compared. A write sets
+the columns of the document and no others, so a column the table has and
+the document lacks (one serialize leaves out, or one a later platform
+version added to the table) keeps the value the target has and is never
+a difference. A row is `skipped` exactly when a write would change nothing.
+
 Column names must exist on the table; validated at config-load.
 
 ## resolveLinksInColumns
