@@ -108,6 +108,65 @@ public class SqlTableProviderDeserializeTests
         Assert.Equal(1, result.Updated);
     }
 
+    // #73: the write sets the columns the document carries and no others, so a column the
+    // table has and the document lacks (auto-excluded on serialize, or added to the table by
+    // a later platform version) is not a difference.
+    [Fact]
+    public void Deserialize_SkipsARow_WhoseDocumentLacksAColumnTheTableHas()
+    {
+        var yamlRow = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["OrderFlowId"] = 1,
+            ["OrderFlowName"] = "Checkout"
+        };
+
+        var existingRow = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["OrderFlowId"] = 1,
+            ["OrderFlowName"] = "Checkout",
+            ["OrderFlowDescription"] = "Set on the target, not in the document"
+        };
+
+        var (provider, executor, writer, inputRoot) = CreateProviderWithFiles(
+            yamlRows: new[] { yamlRow },
+            existingDbRows: new[] { existingRow });
+
+        var result = provider.Deserialize(TestEntry, inputRoot);
+
+        Assert.Equal(1, result.Skipped);
+        Assert.Equal(0, result.Updated);
+        writer.Verify(w => w.WriteRow(It.IsAny<Dictionary<string, object?>>(), It.IsAny<TableMetadata>(), It.IsAny<bool>(), It.IsAny<Action<string>?>(), It.IsAny<HashSet<string>?>()), Times.Never);
+    }
+
+    [Fact]
+    public void Deserialize_UpdatesARow_WhenAColumnTheDocumentCarriesDiffers()
+    {
+        var yamlRow = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["OrderFlowId"] = 1,
+            ["OrderFlowName"] = "Checkout, renamed in the release"
+        };
+
+        var existingRow = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["OrderFlowId"] = 1,
+            ["OrderFlowName"] = "Checkout",
+            ["OrderFlowDescription"] = "Set on the target, not in the document"
+        };
+
+        var (provider, executor, writer, inputRoot) = CreateProviderWithFiles(
+            yamlRows: new[] { yamlRow },
+            existingDbRows: new[] { existingRow });
+
+        writer.Setup(w => w.WriteRow(It.IsAny<Dictionary<string, object?>>(), It.IsAny<TableMetadata>(), false, It.IsAny<Action<string>?>(), It.IsAny<HashSet<string>?>()))
+            .Returns(WriteOutcome.Updated);
+
+        var result = provider.Deserialize(TestEntry, inputRoot);
+
+        Assert.Equal(0, result.Skipped);
+        Assert.Equal(1, result.Updated);
+    }
+
     [Fact]
     public void Deserialize_DryRun_NoSqlWrites()
     {
