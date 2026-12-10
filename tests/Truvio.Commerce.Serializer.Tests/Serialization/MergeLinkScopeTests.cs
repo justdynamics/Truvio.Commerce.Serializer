@@ -320,7 +320,7 @@ public class MergeLinkScopeTests
     {
         var keepShortcut = IndexOf("_mergeLinkScope.KeepShortcut(existingId);");
         var keepProduct = IndexOf("_mergeLinkScope.KeepProductPage(existingId);");
-        var fill = IndexOf("filled += ApplyPagePropertiesWithMerge(existingPage, dto, ref left);");
+        var fill = IndexOf("filled += FillPage(existingPage, dto, write: true, ref left).Count;");
         Assert.True(keepShortcut < fill && keepProduct < fill);
     }
 

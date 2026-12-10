@@ -517,7 +517,7 @@ public class EcomXmlMergeTests
     /// Harness copied from <see cref="SqlTableProviderMergeMergeTests.CreateProviderWithFiles"/>
     /// to keep this test file self-contained. Same semantics: stubbed metadata reader, mocked
     /// IDataReader for existing rows, schema cache loader returning <paramref name="columnTypes"/>
-    /// so the merge branch's <c>IsXmlColumn</c> + <c>MergePredicate.IsUnsetForMergeBySqlType</c>
+    /// so the merge branch's <c>IsXmlColumn</c> + <c>MergePredicate.IsUnsetForMerge</c>
     /// see consistent types.
     /// </summary>
     private static (SqlTableProvider provider, Mock<ISqlExecutor> executor,

@@ -314,15 +314,8 @@ public class DerivedColumnGuardTests
         Assert.Equal(new ParagraphColumns("Document header", 7), host.Paragraphs[ParagraphId]);
     }
 
-    private static int InvokeMergePageScalars(Page existing, SerializedPage dto, ref int left)
-    {
-        var m = typeof(ContentDeserializer).GetMethod("MergePageScalars", BindingFlags.Static | BindingFlags.NonPublic);
-        Assert.NotNull(m);
-        var args = new object?[] { existing, dto, left };
-        var result = m!.Invoke(null, args);
-        left = (int)args[2]!;
-        return (int)result!;
-    }
+    private static int FillPageLive(Page existing, SerializedPage dto, ref int left) =>
+        ContentDeserializer.FillPage(existing, dto, write: true, ref left).Count;
 
     [Fact]
     public void MergeUpdate_EditorsMenuText_IsKept()
@@ -336,7 +329,7 @@ public class DerivedColumnGuardTests
         var existing = new Page { MenuText = "Editor's menu text", Sort = 4 };
         var left = 0;
 
-        InvokeMergePageScalars(existing, PageDoc("Carrito"), ref left);
+        FillPageLive(existing, PageDoc("Carrito"), ref left);
         GuardedSave(guard, host, existing);
 
         Assert.Equal(new PageColumns("Editor's menu text", 4), host.Pages[PageId]);
@@ -352,7 +345,7 @@ public class DerivedColumnGuardTests
         var existing = new Page { MenuText = string.Empty, Sort = 4 };
         var left = 0;
 
-        InvokeMergePageScalars(existing, PageDoc("Carrito"), ref left);
+        FillPageLive(existing, PageDoc("Carrito"), ref left);
         GuardedSave(guard, host, existing);
 
         Assert.Equal(new PageColumns("Carrito", 4), host.Pages[PageId]);

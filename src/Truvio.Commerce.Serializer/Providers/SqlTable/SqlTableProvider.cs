@@ -822,8 +822,8 @@ public class SqlTableProvider : SerializationProviderBase
                             continue;
                         }
 
-                        // D-01 via IsUnsetForMergeBySqlType: scalar merge.
-                        if (MergePredicate.IsUnsetForMergeBySqlType(targetValue, sqlType))
+                        // A column the row holds no value in (NULL, empty text) is filled; 0 and false are values.
+                        if (MergePredicate.IsUnsetForMerge(targetValue))
                         {
                             mergedRow[col] = yamlValue;
                             columnsToUpdate.Add(col);

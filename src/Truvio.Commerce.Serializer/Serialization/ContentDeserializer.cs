@@ -98,7 +98,7 @@ public class ContentDeserializer
     /// When <see cref="ConflictStrategy.DestinationWins"/> (Merge mode), pages whose
     /// <c>PageUniqueId</c> is already present on target are field-level filled from the Merge
     /// YAML: scalars, sub-object DTO properties, ItemFields, and PropertyItem fields each
-    /// honor <see cref="MergePredicate.IsUnsetForMerge(object?, System.Type)"/>. Only fields
+    /// honor <see cref="MergePredicate.IsUnsetForMerge(object?)"/>. Only fields
     /// that are NULL or at the type default on target are filled from YAML; destination tweaks
     /// already set on target survive intrinsically. Page permissions are never touched on the
     /// Merge UPDATE path.
@@ -1497,8 +1497,7 @@ public class ContentDeserializer
                     && !MergePredicate.IsUnsetForMerge(existingPage.NavigationSettings.ProductPage))
                     _mergeLinkScope.KeepProductPage(existingId);
 
-                filled += MergePageScalars(existingPage, dto, ref left);
-                filled += ApplyPagePropertiesWithMerge(existingPage, dto, ref left);
+                filled += FillPage(existingPage, dto, write: true, ref left).Count;
 
                 _derivedColumns.SavePage(existingPage);
 
@@ -2062,9 +2061,12 @@ public class ContentDeserializer
 
         if (_isDryRun)
         {
+            var rowFieldFills = ItemFieldWouldFills(existingRow.ItemType, existingRow.ItemId, dto.Fields,
+                ExclusionMerger.ForItemType(ctx.ExcludeFields, ctx.ExcludeFieldsByItemType, dto.ItemType));
             Log($"[DRY-RUN] Merge-fill: grid row {dto.Id} (ID={existingGridRowId}) - {filled} scalar(s) would be filled, " +
                 $"{left} left; sort and position kept, item fields filled only where empty");
-            if (filled == 0) ctx.Skipped++; else ctx.Updated++;
+            foreach (var line in rowFieldFills) Log(line);
+            if (filled == 0 && rowFieldFills.Count == 0) ctx.Skipped++; else ctx.Updated++;
             return existingGridRowId;
         }
 
@@ -2174,7 +2176,11 @@ public class ContentDeserializer
                 ParagraphLabel(dto), dto.ItemLists, dto.ItemListOptions, ItemListLifecycle.Fill);
             foreach (var line in listFill.DryRunLines)
                 Log($"  would {line}");
-            if (filled == 0 && listFill.Changes == 0) ctx.Skipped++; else ctx.Updated++;
+            var fieldFills = ItemFieldWouldFills(existing.ItemType, existing.ItemId,
+                ItemListWriter.FieldsWithoutLists(dto.Fields, dto.ItemLists),
+                ExclusionMerger.ForItemType(ctx.ExcludeFields, ctx.ExcludeFieldsByItemType, dto.ItemType));
+            foreach (var line in fieldFills) Log(line);
+            if (filled == 0 && listFill.Changes == 0 && fieldFills.Count == 0) ctx.Skipped++; else ctx.Updated++;
             return;
         }
 
@@ -2556,145 +2562,106 @@ public class ContentDeserializer
     // Merge-mode field-level fill helpers
     // -------------------------------------------------------------------------
 
-    /// <summary>
-    /// D-05: applies the DTO's flat scalars (MenuText, UrlName, Active, Sort, ItemType,
-    /// LayoutTemplate, LayoutApplyToSubPages, IsFolder, TreeSection) to the existing page
-    /// only when the target value is unset per <see cref="MergePredicate"/>. Returns filled
-    /// count; increments <paramref name="left"/> for each target-set skip.
-    /// D-10 tradeoff: false/0/empty count as unset — documented in 39-CONTEXT.md.
-    /// </summary>
-    private static int MergePageScalars(Page existingPage, SerializedPage dto, ref int left)
-    {
-        int filled = 0;
-
-        if (MergePredicate.IsUnsetForMerge(existingPage.MenuText)) { existingPage.MenuText = dto.MenuText; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(existingPage.UrlName))  { existingPage.UrlName = dto.UrlName;  filled++; } else left++;
-        // D-10 tradeoff: false counts as unset for Active.
-        if (MergePredicate.IsUnsetForMerge(existingPage.Active))   { existingPage.Active = dto.IsActive; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(existingPage.Sort))     { existingPage.Sort = dto.SortOrder;  filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(existingPage.ItemType)) { existingPage.ItemType = dto.ItemType ?? string.Empty; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(existingPage.LayoutTemplate)) { existingPage.LayoutTemplate = dto.Layout ?? string.Empty; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(existingPage.LayoutApplyToSubPages)) { existingPage.LayoutApplyToSubPages = dto.LayoutApplyToSubPages; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(existingPage.IsFolder)) { existingPage.IsFolder = dto.IsFolder; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(existingPage.TreeSection)) { existingPage.TreeSection = dto.TreeSection ?? string.Empty; filled++; } else left++;
-
-        return filled;
-    }
+    /// <summary>One value of a page a Merge may fill: whether the page holds none, what the YAML brings, how it is written.</summary>
+    private readonly record struct PageFill(string Name, bool TargetEmpty, string? Source, Action Write);
 
     /// <summary>
-    /// D-04: per-property merge for Page properties and sub-object DTOs (Seo, UrlSettings,
-    /// Visibility, NavigationSettings). Mirrors the structure of <see cref="ApplyPageProperties"/>
-    /// but gates every assignment through <see cref="MergePredicate.IsUnsetForMerge(object?, System.Type)"/>.
-    /// Returns filled count; increments <paramref name="left"/> for each target-set skip.
+    /// What a Merge may fill on a page the target already has: a text, a date or the ecommerce
+    /// navigation the page does not hold and the YAML does. A flag or a number is never among
+    /// them. On a page that exists, false and 0 are values somebody set (a page switched off,
+    /// a page taken out of the sitemap), the rule grid rows and paragraphs already follow
+    /// (<see cref="MergeableGridRowFields"/>). Through 1.1.0-beta a flag that was false and a
+    /// number that was 0 counted as not set and were filled again on every run.
     /// </summary>
-    private static int ApplyPagePropertiesWithMerge(Page page, SerializedPage dto, ref int left)
+    private static IEnumerable<PageFill> PageFills(Page page, SerializedPage dto)
     {
-        int filled = 0;
+        static PageFill Text(string name, string? target, string? source, Action<string> write) =>
+            new(name, string.IsNullOrEmpty(target), source, () => write(source!));
 
-        // Flat scalars (the ~30 Phase-23 properties)
-        if (MergePredicate.IsUnsetForMerge(page.NavigationTag))  { page.NavigationTag = dto.NavigationTag; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(page.ShortCut))       { page.ShortCut = dto.ShortCut; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(page.Hidden))         { page.Hidden = dto.Hidden; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(page.Allowclick))     { page.Allowclick = dto.Allowclick; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(page.Allowsearch))    { page.Allowsearch = dto.Allowsearch; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(page.ShowInSitemap))  { page.ShowInSitemap = dto.ShowInSitemap; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(page.ShowInLegend))   { page.ShowInLegend = dto.ShowInLegend; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(page.SslMode))        { page.SslMode = dto.SslMode; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(page.ColorSchemeId))  { page.ColorSchemeId = dto.ColorSchemeId; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(page.ExactUrl))       { page.ExactUrl = dto.ExactUrl; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(page.ContentType))    { page.ContentType = dto.ContentType; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(page.TopImage))       { page.TopImage = dto.TopImage; filled++; } else left++;
-        if (MergePredicate.IsUnsetForMerge(page.PermissionType)) { page.PermissionType = dto.PermissionType; filled++; } else left++;
+        yield return Text("MenuText", page.MenuText, dto.MenuText, v => page.MenuText = v);
+        yield return Text("UrlName", page.UrlName, dto.UrlName, v => page.UrlName = v);
+        yield return Text("ItemType", page.ItemType, dto.ItemType, v => page.ItemType = v);
+        yield return Text("LayoutTemplate", page.LayoutTemplate, dto.Layout, v => page.LayoutTemplate = v);
+        yield return Text("TreeSection", page.TreeSection, dto.TreeSection, v => page.TreeSection = v);
+        yield return Text("NavigationTag", page.NavigationTag, dto.NavigationTag, v => page.NavigationTag = v);
+        yield return Text("ShortCut", page.ShortCut, dto.ShortCut, v => page.ShortCut = v);
+        yield return Text("ColorSchemeId", page.ColorSchemeId, dto.ColorSchemeId, v => page.ColorSchemeId = v);
+        yield return Text("ExactUrl", page.ExactUrl, dto.ExactUrl, v => page.ExactUrl = v);
+        yield return Text("ContentType", page.ContentType, dto.ContentType, v => page.ContentType = v);
+        yield return Text("TopImage", page.TopImage, dto.TopImage, v => page.TopImage = v);
 
-        // DisplayMode -- parse from string, only fill when target DisplayMode is at enum default.
-        if (!string.IsNullOrEmpty(dto.DisplayMode) &&
-            Enum.TryParse<Dynamicweb.Content.DisplayMode>(dto.DisplayMode, true, out var dm))
-        {
-            if (MergePredicate.IsUnsetForMerge(page.DisplayMode, typeof(Dynamicweb.Content.DisplayMode))) { page.DisplayMode = dm; filled++; } else left++;
-        }
+        // A page without a date holds DateTime.MinValue: nobody can have set that.
+        yield return new PageFill("ActiveFrom", page.ActiveFrom == DateTime.MinValue, dto.ActiveFrom?.ToString("s"),
+            () => page.ActiveFrom = dto.ActiveFrom!.Value);
+        yield return new PageFill("ActiveTo", page.ActiveTo == DateTime.MinValue, dto.ActiveTo?.ToString("s"),
+            () => page.ActiveTo = dto.ActiveTo!.Value);
 
-        // ActiveFrom / ActiveTo: gated by MergePredicate (DateTime.MinValue = unset).
-        if (dto.ActiveFrom.HasValue)
-        {
-            if (MergePredicate.IsUnsetForMerge(page.ActiveFrom)) { page.ActiveFrom = dto.ActiveFrom.Value; filled++; } else left++;
-        }
-        if (dto.ActiveTo.HasValue)
-        {
-            if (MergePredicate.IsUnsetForMerge(page.ActiveTo)) { page.ActiveTo = dto.ActiveTo.Value; filled++; } else left++;
-        }
-
-        // SEO sub-object — D-04: per-property merge.
         if (dto.Seo != null)
         {
-            if (MergePredicate.IsUnsetForMerge(page.MetaTitle))     { page.MetaTitle = dto.Seo.MetaTitle; filled++; } else left++;
-            if (MergePredicate.IsUnsetForMerge(page.MetaCanonical)) { page.MetaCanonical = dto.Seo.MetaCanonical; filled++; } else left++;
-            if (MergePredicate.IsUnsetForMerge(page.Description))   { page.Description = dto.Seo.Description; filled++; } else left++;
-            if (MergePredicate.IsUnsetForMerge(page.Keywords))      { page.Keywords = dto.Seo.Keywords; filled++; } else left++;
-            if (MergePredicate.IsUnsetForMerge(page.Noindex))       { page.Noindex = dto.Seo.Noindex; filled++; } else left++;
-            if (MergePredicate.IsUnsetForMerge(page.Nofollow))      { page.Nofollow = dto.Seo.Nofollow; filled++; } else left++;
-            if (MergePredicate.IsUnsetForMerge(page.Robots404))     { page.Robots404 = dto.Seo.Robots404; filled++; } else left++;
+            yield return Text("MetaTitle", page.MetaTitle, dto.Seo.MetaTitle, v => page.MetaTitle = v);
+            yield return Text("MetaCanonical", page.MetaCanonical, dto.Seo.MetaCanonical, v => page.MetaCanonical = v);
+            yield return Text("Description", page.Description, dto.Seo.Description, v => page.Description = v);
+            yield return Text("Keywords", page.Keywords, dto.Seo.Keywords, v => page.Keywords = v);
         }
 
-        // URL settings sub-object — D-04.
         if (dto.UrlSettings != null)
         {
-            if (MergePredicate.IsUnsetForMerge(page.UrlDataProviderTypeName)) { page.UrlDataProviderTypeName = dto.UrlSettings.UrlDataProviderTypeName; filled++; } else left++;
-            if (MergePredicate.IsUnsetForMerge(page.UrlDataProviderParameters))
-            {
-                page.UrlDataProviderParameters = XmlFormatter.CompactWithMerge(dto.UrlSettings.UrlDataProviderParameters, page.UrlDataProviderParameters);
-                filled++;
-            }
-            else left++;
-            if (MergePredicate.IsUnsetForMerge(page.UrlIgnoreForChildren)) { page.UrlIgnoreForChildren = dto.UrlSettings.UrlIgnoreForChildren; filled++; } else left++;
-            if (MergePredicate.IsUnsetForMerge(page.UrlUseAsWritten))      { page.UrlUseAsWritten = dto.UrlSettings.UrlUseAsWritten; filled++; } else left++;
+            yield return Text("UrlDataProviderTypeName", page.UrlDataProviderTypeName, dto.UrlSettings.UrlDataProviderTypeName,
+                v => page.UrlDataProviderTypeName = v);
+            yield return Text("UrlDataProviderParameters", page.UrlDataProviderParameters, dto.UrlSettings.UrlDataProviderParameters,
+                v => page.UrlDataProviderParameters = XmlFormatter.CompactWithMerge(v, page.UrlDataProviderParameters));
         }
 
-        // Visibility sub-object — D-04.
-        if (dto.Visibility != null)
-        {
-            if (MergePredicate.IsUnsetForMerge(page.HideForPhones))   { page.HideForPhones = dto.Visibility.HideForPhones; filled++; } else left++;
-            if (MergePredicate.IsUnsetForMerge(page.HideForTablets))  { page.HideForTablets = dto.Visibility.HideForTablets; filled++; } else left++;
-            if (MergePredicate.IsUnsetForMerge(page.HideForDesktops)) { page.HideForDesktops = dto.Visibility.HideForDesktops; filled++; } else left++;
-        }
-
-        // NavigationSettings — Pitfall 5: if the whole sub-object is null on target but
-        // YAML has one, construct it fresh; otherwise per-property D-04 merge.
-        if (dto.NavigationSettings != null && dto.NavigationSettings.UseEcomGroups)
+        if (dto.NavigationSettings is { UseEcomGroups: true } nav)
         {
             if (page.NavigationSettings == null)
             {
-                page.NavigationSettings = new PageNavigationSettings
+                // The page has no ecommerce navigation at all: it arrives whole.
+                yield return new PageFill("NavigationSettings", true, "ecommerce navigation", () =>
                 {
-                    UseEcomGroups = true,
-                    Groups = dto.NavigationSettings.Groups,
-                    ShopID = dto.NavigationSettings.ShopID,
-                    MaxLevels = dto.NavigationSettings.MaxLevels,
-                    ProductPage = dto.NavigationSettings.ProductPage,
-                    NavigationProvider = dto.NavigationSettings.NavigationProvider,
-                    IncludeProducts = dto.NavigationSettings.IncludeProducts
-                };
-                if (Enum.TryParse<EcommerceNavigationParentType>(
-                    dto.NavigationSettings.ParentType, true, out var pt))
-                    page.NavigationSettings.ParentType = pt;
-                filled++;
+                    page.NavigationSettings = new PageNavigationSettings
+                    {
+                        UseEcomGroups = true,
+                        Groups = nav.Groups,
+                        ShopID = nav.ShopID,
+                        MaxLevels = nav.MaxLevels,
+                        ProductPage = nav.ProductPage,
+                        NavigationProvider = nav.NavigationProvider,
+                        IncludeProducts = nav.IncludeProducts
+                    };
+                    if (Enum.TryParse<EcommerceNavigationParentType>(nav.ParentType, true, out var parentType))
+                        page.NavigationSettings.ParentType = parentType;
+                });
             }
             else
             {
-                // Per-property merge for the nested settings.
-                if (MergePredicate.IsUnsetForMerge(page.NavigationSettings.Groups))             { page.NavigationSettings.Groups = dto.NavigationSettings.Groups; filled++; } else left++;
-                if (MergePredicate.IsUnsetForMerge(page.NavigationSettings.ShopID))             { page.NavigationSettings.ShopID = dto.NavigationSettings.ShopID; filled++; } else left++;
-                if (MergePredicate.IsUnsetForMerge(page.NavigationSettings.MaxLevels))          { page.NavigationSettings.MaxLevels = dto.NavigationSettings.MaxLevels; filled++; } else left++;
-                if (MergePredicate.IsUnsetForMerge(page.NavigationSettings.ProductPage))        { page.NavigationSettings.ProductPage = dto.NavigationSettings.ProductPage; filled++; } else left++;
-                if (MergePredicate.IsUnsetForMerge(page.NavigationSettings.NavigationProvider)) { page.NavigationSettings.NavigationProvider = dto.NavigationSettings.NavigationProvider; filled++; } else left++;
-                if (MergePredicate.IsUnsetForMerge(page.NavigationSettings.IncludeProducts))    { page.NavigationSettings.IncludeProducts = dto.NavigationSettings.IncludeProducts; filled++; } else left++;
-
-                if (Enum.TryParse<EcommerceNavigationParentType>(dto.NavigationSettings.ParentType, true, out var pt2))
-                {
-                    if (MergePredicate.IsUnsetForMerge(page.NavigationSettings.ParentType, typeof(EcommerceNavigationParentType))) { page.NavigationSettings.ParentType = pt2; filled++; } else left++;
-                }
+                var target = page.NavigationSettings;
+                yield return Text("NavigationSettings.Groups", target.Groups, nav.Groups, v => target.Groups = v);
+                yield return Text("NavigationSettings.ShopID", target.ShopID, nav.ShopID, v => target.ShopID = v);
+                yield return Text("NavigationSettings.ProductPage", target.ProductPage, nav.ProductPage, v => target.ProductPage = v);
+                yield return Text("NavigationSettings.NavigationProvider", target.NavigationProvider, nav.NavigationProvider,
+                    v => target.NavigationProvider = v);
             }
         }
+    }
 
+    /// <summary>
+    /// Fills <paramref name="page"/> from <see cref="PageFills"/>, in memory when <paramref name="write"/>
+    /// is set (the caller saves) and not at all otherwise, and returns what was, or would be, filled.
+    /// The live run and the dry run both call this, so the dry run names every fill the live run makes.
+    /// A fill counts only when it puts a value in; a value the page holds is left and counted in
+    /// <paramref name="left"/>.
+    /// </summary>
+    internal static List<(string Name, string Value)> FillPage(Page page, SerializedPage dto, bool write, ref int left)
+    {
+        var filled = new List<(string Name, string Value)>();
+        foreach (var fill in PageFills(page, dto))
+        {
+            if (string.IsNullOrEmpty(fill.Source)) continue;
+            if (!fill.TargetEmpty) { left++; continue; }
+            if (write) fill.Write();
+            filled.Add((fill.Name, fill.Source));
+        }
         return filled;
     }
 
@@ -2732,6 +2699,8 @@ public class ContentDeserializer
             if (excludeFields != null && excludeFields.Contains(kvp.Key)) continue;
 
             currentDict.TryGetValue(kvp.Key, out var currentVal);
+            // A fill counts only when it puts a value in (owner decision D of 2026-11-13).
+            if (ItemListFieldDiff.Canonical(kvp.Value).Length == 0) continue;
             if (MergePredicate.IsUnsetForMerge(currentVal?.ToString()))
             {
                 currentDict[kvp.Key] = kvp.Value;   // overlay filled onto current (Pitfall 7)
@@ -2805,6 +2774,7 @@ public class ContentDeserializer
             if (excludeFields != null && excludeFields.Contains(kvp.Key)) continue;
 
             currentDict.TryGetValue(kvp.Key, out var currentVal);
+            if (ItemListFieldDiff.Canonical(kvp.Value).Length == 0) continue;
             if (MergePredicate.IsUnsetForMerge(currentVal?.ToString()))
             {
                 currentDict[kvp.Key] = kvp.Value;
@@ -2831,6 +2801,35 @@ public class ContentDeserializer
     }
 
     /// <summary>
+    /// The item fields a Merge would fill on an item the target already has, as dry-run lines:
+    /// a field the item holds nothing in and the document brings a value for. Read straight
+    /// from the repository, not the item cache, which can hand back a stale entry and make a
+    /// set field look empty (owner decision D of 2026-11-13). Pages, grid rows and paragraphs
+    /// all report through this, so the dry run names what <see cref="MergeItemFields"/> fills.
+    /// </summary>
+    private static List<string> ItemFieldWouldFills(string? itemType, string? itemId,
+        Dictionary<string, object> fields, IReadOnlySet<string>? excludeFields)
+    {
+        var lines = new List<string>();
+        if (string.IsNullOrEmpty(itemType) || string.IsNullOrEmpty(itemId)) return lines;
+        var itemEntry = Dynamicweb.Content.Items.ItemManager.Storage.Open(itemType).SelectById(itemId);
+        if (itemEntry == null) return lines;
+
+        var current = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in itemEntry.Names)
+            current[name] = itemEntry[name];
+        foreach (var kvp in fields)
+        {
+            if (ItemSystemFields.Contains(kvp.Key)) continue;
+            if (excludeFields != null && excludeFields.Contains(kvp.Key)) continue;
+            current.TryGetValue(kvp.Key, out var held);
+            if (MergePredicate.IsUnsetForMerge(held?.ToString()) && ItemListFieldDiff.Canonical(kvp.Value).Length > 0)
+                lines.Add($"  would fill [col={kvp.Key}]: target=<unset> -> fill='{kvp.Value}'");
+        }
+        return lines;
+    }
+
+    /// <summary>
     /// Per-field dry-run diff for the Merge-fill path. Emits
     /// <c>"  would fill [col=X]: target=&lt;unset&gt; -&gt; fill='...'"</c> lines
     /// only where the fill would actually fire on a live run. No DW-API writes.
@@ -2844,62 +2843,27 @@ public class ContentDeserializer
     {
         var diffs = new List<string>();
 
-        // A fill counts only when it puts a value in: filling an empty column with an empty
-        // value changes nothing (owner decision D of 2026-11-13).
-        void Consider(string col, string? target, object? fillValue)
-        {
-            if (MergePredicate.IsUnsetForMerge(target) && !MergePredicate.IsUnsetForMerge(fillValue?.ToString()))
-                diffs.Add($"  would fill [col={col}]: target=<unset> -> fill='{fillValue}'");
-        }
+        // The page's own values: the list the live run fills from (FillPage), nothing written.
+        int left = 0;
+        foreach (var (name, value) in FillPage(existing, dto, write: false, ref left))
+            diffs.Add($"  would fill [col={name}]: target=<unset> -> fill='{value}'");
 
-        void ConsiderInt(string col, int target, int fillValue)
-        {
-            if (MergePredicate.IsUnsetForMerge(target) && !MergePredicate.IsUnsetForMerge(fillValue))
-                diffs.Add($"  would fill [col={col}]: target=<unset> -> fill='{fillValue}'");
-        }
+        diffs.AddRange(ItemFieldWouldFills(existing.ItemType, existing.ItemId,
+            ItemListWriter.FieldsWithoutLists(dto.Fields, dto.ItemLists), excludeFields));
 
-        void ConsiderBool(string col, bool target, bool fillValue)
+        // The property item (icon, submenu type): the same fill the live run makes.
+        var propItem = string.IsNullOrEmpty(existing.PropertyItemId) ? null : existing.PropertyItem;
+        if (propItem != null)
         {
-            if (MergePredicate.IsUnsetForMerge(target) && !MergePredicate.IsUnsetForMerge(fillValue))
-                diffs.Add($"  would fill [col={col}]: target=<unset> -> fill='{fillValue}'");
-        }
-
-        // Flat scalars
-        Consider("MenuText", existing.MenuText, dto.MenuText);
-        Consider("UrlName", existing.UrlName, dto.UrlName);
-        ConsiderBool("Active", existing.Active, dto.IsActive);
-        ConsiderInt("Sort", existing.Sort, dto.SortOrder);
-        Consider("ItemType", existing.ItemType, dto.ItemType);
-        Consider("LayoutTemplate", existing.LayoutTemplate, dto.Layout);
-        Consider("TreeSection", existing.TreeSection, dto.TreeSection);
-
-        // SEO sub-object
-        if (dto.Seo != null)
-        {
-            Consider("MetaTitle", existing.MetaTitle, dto.Seo.MetaTitle);
-            Consider("MetaCanonical", existing.MetaCanonical, dto.Seo.MetaCanonical);
-            Consider("Description", existing.Description, dto.Seo.Description);
-            Consider("Keywords", existing.Keywords, dto.Seo.Keywords);
-        }
-
-        // ItemFields: read straight from the repository (not the item cache, which can hand back
-        // a stale entry and make a set field look empty; owner decision D of 2026-11-13).
-        if (!string.IsNullOrEmpty(existing.ItemType) && !string.IsNullOrEmpty(existing.ItemId))
-        {
-            var itemEntry = Dynamicweb.Content.Items.ItemManager.Storage.Open(existing.ItemType).SelectById(existing.ItemId);
-            if (itemEntry != null)
+            var propDict = new Dictionary<string, object?>();
+            propItem.SerializeTo(propDict);
+            foreach (var kvp in dto.PropertyFields)
             {
-                var currentDict = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-                foreach (var name in itemEntry.Names)
-                    currentDict[name] = itemEntry[name];
-                foreach (var kvp in dto.Fields)
-                {
-                    if (ItemSystemFields.Contains(kvp.Key)) continue;
-                    if (excludeFields != null && excludeFields.Contains(kvp.Key)) continue;
-                    currentDict.TryGetValue(kvp.Key, out var curr);
-                    if (MergePredicate.IsUnsetForMerge(curr?.ToString()) && ItemListFieldDiff.Canonical(kvp.Value).Length > 0)
-                        diffs.Add($"  would fill [col={kvp.Key}]: target=<unset> -> fill='{kvp.Value}'");
-                }
+                if (ItemSystemFields.Contains(kvp.Key)) continue;
+                if (excludeFields != null && excludeFields.Contains(kvp.Key)) continue;
+                propDict.TryGetValue(kvp.Key, out var curr);
+                if (MergePredicate.IsUnsetForMerge(curr?.ToString()) && ItemListFieldDiff.Canonical(kvp.Value).Length > 0)
+                    diffs.Add($"  would fill [col={kvp.Key}]: target=<unset> -> fill='{kvp.Value}'");
             }
         }
 

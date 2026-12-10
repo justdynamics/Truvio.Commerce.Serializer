@@ -19,6 +19,26 @@ starts at 1.0.3-beta.
   real change to those rows from none. A row is now `skipped` exactly when a write would
   change nothing, and the per-table checksum lookup is gone.
 
+- **A merge leaves a flag and a number the target holds alone** (#79). On a page or a table
+  row that exists, `false` and 0 counted as not set, so a merge filled them from the
+  document on every run: a page switched off on the host was switched on again, and so was
+  a page hidden from the menu, taken out of the sitemap or set to no-index. A merge now
+  fills only what is not there: NULL, an empty text, a date that was never set. That is the
+  rule grid rows and paragraphs already followed. A text somebody emptied on purpose is
+  still filled again; nothing in the row tells it from a text nobody wrote.
+- **The merge dry run names every value the run would fill on a page.** It listed eleven of
+  the page's values while the run filled more than forty; both now read one list
+  (`FillPage`), and the property item's fields are listed too. For a grid row and a
+  paragraph the dry run now also lists the item fields it would fill (a heading or a text
+  somebody emptied); it gave a count of the row's own columns only. A fill counts only when it
+  puts a value in, in the run as in the dry run, so a merge onto a host that is already as
+  the documents say reports its pages as skipped instead of updated.
+
+### Changed
+
+- `MergePredicate` is one method, `IsUnsetForMerge(object?)`. The overloads per type and
+  `IsUnsetForMergeBySqlType` are gone with the rule they carried.
+
 ### Release procedure
 
 - A release that changes the engine (`src/`) now carries a live strict redelivery as

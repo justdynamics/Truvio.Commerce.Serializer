@@ -12,7 +12,7 @@ namespace Truvio.Commerce.Serializer.Tests.Providers.SqlTable;
 /// <summary>
 /// Phase 39 D-01..D-19 + D-21..D-27 integration coverage for the SqlTableProvider
 /// Merge-fill branch. Harness copied from <see cref="SqlTableProviderDeserializeTests"/>
-/// and extended with column-type hints for <see cref="MergePredicate.IsUnsetForMergeBySqlType"/>.
+/// and extended with column-type hints for <see cref="MergePredicate.IsUnsetForMerge"/>.
 /// </summary>
 [Trait("Category", "Phase39")]
 public class SqlTableProviderMergeModeTests
@@ -35,8 +35,8 @@ public class SqlTableProviderMergeModeTests
         NameColumn = "OrderFlowName"
     };
 
-    // Column types for the merge predicate — nvarchar columns pass IsUnsetForMergeBySqlType
-    // when the value is null/empty. See MergePredicate.IsUnsetForMergeBySqlType.
+    // Column types of the fixture table. What counts as not set is decided by the value the row
+    // holds (MergePredicate.IsUnsetForMerge): NULL or an empty text.
     private static readonly Dictionary<string, string> DefaultColumnTypes =
         new(StringComparer.OrdinalIgnoreCase)
         {
@@ -324,6 +324,38 @@ public class SqlTableProviderMergeModeTests
                 false,
                 It.IsAny<Action<string>?>()),
             Times.Once);
+    }
+
+    // -----------------------------------------------------------------------
+    // Engine issue #79: a flag that is off and a number that is 0 are values the row holds
+    // -----------------------------------------------------------------------
+
+    public static IEnumerable<object[]> ValuesARowHolds() => new[]
+    {
+        new object[] { false }, new object[] { 0 }, new object[] { 0L }, new object[] { 0m }, new object[] { 0d }
+    };
+
+    [Theory]
+    [MemberData(nameof(ValuesARowHolds))]
+    public void Merge_TargetHoldsFalseOrZero_IsAValue_NotFilled(object held)
+    {
+        var yamlRow = Row("FLOW-1", "Checkout", "MergeDesc");
+        var existingRow = Row("FLOW-1", "Checkout", null);
+        existingRow["OrderFlowDescription"] = held;
+
+        var (provider, _, writer, inputRoot) = CreateProviderWithFiles(
+            yamlRows: new[] { yamlRow },
+            existingDbRows: new[] { existingRow });
+
+        var result = provider.Deserialize(TestEntry, inputRoot, strategy: ConflictStrategy.DestinationWins);
+
+        writer.Verify(w => w.UpdateColumnSubset(
+                It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+                It.IsAny<Dictionary<string, object?>>(), It.IsAny<IEnumerable<string>>(),
+                It.IsAny<bool>(), It.IsAny<Action<string>?>()),
+            Times.Never);
+        Assert.Equal(0, result.Updated);
+        Assert.Equal(1, result.Skipped);
     }
 
     // -----------------------------------------------------------------------
@@ -989,7 +1021,7 @@ public class SqlTableProviderMergeModeTests
         var writerMock = new Mock<SqlTableWriter>(mockExecutor.Object) { CallBase = false };
 
         // Schema cache loader mirrors the configured type dict so the merge branch's
-        // IsXmlColumn check + IsUnsetForMergeBySqlType both see the correct types.
+        // IsXmlColumn check + IsUnsetForMerge both see the correct types.
         var schemaCache = new TargetSchemaCache(_ =>
             (new HashSet<string>(meta.AllColumns, StringComparer.OrdinalIgnoreCase),
              new Dictionary<string, string>(types, StringComparer.OrdinalIgnoreCase)));
