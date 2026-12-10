@@ -111,10 +111,15 @@ paragraph gets only the fields the target left empty, and an item field absent
 from the YAML is never nulled. The target keeps its own parent page (a moved
 page stays moved), a grid row keeps its sort, and a paragraph keeps its grid
 row, column and sort. Permissions are not touched. A missing page, row or
-paragraph is created in full. "Empty" follows `MergePredicate`: null, an empty
-string, 0, `false` and `Guid.Empty`, so an unpublished page or an unchecked box
-is filled again. Through 1.0.8-beta merge overwrote existing grid rows and paragraphs
-source-wins and moved a moved page back.
+paragraph is created in full. "Empty" follows `MergePredicate`: NULL, an empty
+text, a date that was never set and an empty GUID. A flag or a number is always a
+value, on a page as on a table row: a page that was switched off, taken out of the
+sitemap or hidden stays that way, and a column that holds 0 is not filled. A text
+somebody emptied on purpose is the one thing merge cannot tell from a text nobody
+wrote, and it is filled again. The dry run names every value the run would fill.
+Through 1.0.8-beta merge overwrote existing grid rows and paragraphs source-wins
+and moved a moved page back; through 1.1.0-beta `false` and 0 counted as empty on
+pages and table rows.
 
 Each mode has its own predicate list, its own exclusion maps, and its own
 output subfolder:

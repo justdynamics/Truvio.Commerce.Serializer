@@ -16,9 +16,9 @@ namespace Truvio.Commerce.Serializer.Tests.Serialization;
 /// live DW runtime (see <c>tests/Truvio.Commerce.Serializer.IntegrationTests/Deserialization/
 /// CustomerCenterDeserializationTests.cs</c>). These unit tests verify the wiring:
 /// (a) legacy row-skip is removed, (b) new merge helpers exist with the right
-/// signatures, (c) the pure helpers (<see cref="ContentDeserializer.ApplyPagePropertiesWithMerge"/>,
-/// <see cref="ContentDeserializer.MergePageScalars"/>) produce the D-01 behavior
-/// on real <see cref="Page"/> instances, (d) the <c>Merge-fill:</c> log format is
+/// signatures, (c) the pure helper <see cref="ContentDeserializer.FillPage"/> fills what a page
+/// does not hold and leaves every value it has, a flag or a number included, on real
+/// <see cref="Page"/> instances, (d) the <c>Merge-fill:</c> log format is
 /// present and the old <c>Merge-skip:</c> line is gone (D-11), (e) permissions are
 /// not touched from the Merge branch (D-06).
 /// </summary>
@@ -117,11 +117,11 @@ public class ContentDeserializerMergeModeTests
     // -----------------------------------------------------------------------
 
     [Fact]
-    public void MergeMode_ConsumesMergePredicate_MultipleCallSites()
+    public void MergeMode_PageFill_IsOneList_ForTheLiveRunAndTheDryRun()
     {
-        // D-08: shared helper gates every scalar/sub-object/ItemField decision.
-        var count = CountOccurrences(ContentDeserializerSource, "MergePredicate.IsUnsetForMerge");
-        Assert.True(count >= 15, $"Expected >= 15 MergePredicate.IsUnsetForMerge call sites, got {count}");
+        // Engine issue #79: the dry run named fewer fills than the live run made. Both read FillPage now.
+        Assert.Contains("FillPage(existingPage, dto, write: true, ref left)", ContentDeserializerSource);
+        Assert.Contains("FillPage(existing, dto, write: false, ref left)", ContentDeserializerSource);
     }
 
     [Fact]
@@ -135,24 +135,6 @@ public class ContentDeserializerMergeModeTests
     // -----------------------------------------------------------------------
     // Structural: new merge methods exist with the right signatures.
     // -----------------------------------------------------------------------
-
-    [Fact]
-    public void MergeMode_MergePageScalarsMethod_Exists()
-    {
-        var t = typeof(ContentDeserializer);
-        var flags = BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic;
-        var m = t.GetMethod("MergePageScalars", flags);
-        Assert.NotNull(m);
-    }
-
-    [Fact]
-    public void MergeMode_ApplyPagePropertiesWithMergeMethod_Exists()
-    {
-        var t = typeof(ContentDeserializer);
-        var flags = BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic;
-        var m = t.GetMethod("ApplyPagePropertiesWithMerge", flags);
-        Assert.NotNull(m);
-    }
 
     [Fact]
     public void MergeMode_MergeItemFieldsMethod_Exists()
@@ -182,68 +164,94 @@ public class ContentDeserializerMergeModeTests
     }
 
     // -----------------------------------------------------------------------
-    // Pure helper behaviour: MergePageScalars on a real Page instance.
-    // (D-01, D-04, D-05, D-10)
+    // Pure helper behaviour: FillPage on a real Page instance.
     // -----------------------------------------------------------------------
 
     [Fact]
-    public void MergePageScalars_TargetMenuTextEmpty_YamlHasValue_Fills()
+    public void FillPage_EmptyMenuText_IsFilled()
     {
         var existing = new Page { MenuText = "" };
-        var dto = MakeDto(menuText: "Swift Menu");
         int left = 0;
 
-        var filled = InvokeMergePageScalars(existing, dto, ref left);
+        var filled = ContentDeserializer.FillPage(existing, MakeDto(menuText: "Swift Menu"), write: true, ref left);
 
         Assert.Equal("Swift Menu", existing.MenuText);
-        Assert.True(filled >= 1, $"Expected at least 1 filled; got {filled}");
+        Assert.Contains(filled, f => f.Name == "MenuText" && f.Value == "Swift Menu");
     }
 
     [Fact]
-    public void MergePageScalars_TargetMenuTextSet_YamlHasDifferentValue_Preserves()
+    public void FillPage_MenuTextTheTargetSet_IsKept()
     {
         var existing = new Page { MenuText = "Customer Tweak" };
-        var dto = MakeDto(menuText: "YAML Default");
         int left = 0;
 
-        InvokeMergePageScalars(existing, dto, ref left);
+        ContentDeserializer.FillPage(existing, MakeDto(menuText: "YAML Default"), write: true, ref left);
 
         Assert.Equal("Customer Tweak", existing.MenuText);
         Assert.True(left >= 1, $"Expected at least 1 left; got {left}");
     }
 
     [Fact]
-    public void MergePageScalars_TargetActiveFalse_YamlHasTrue_Fills_D10Tradeoff()
+    public void FillPage_PageSwitchedOff_StaysOff()
     {
-        // D-10: false counts as unset for bools. Documented + tested.
-        var existing = new Page { Active = false };
-        var dto = MakeDto(menuText: "x", isActive: true);
+        // Engine issue #79: false counted as not set, so every run switched the page on again.
+        var existing = new Page { MenuText = "About us", UrlName = "about-us", Active = false };
         int left = 0;
 
-        InvokeMergePageScalars(existing, dto, ref left);
+        var filled = ContentDeserializer.FillPage(existing, MakeDto(menuText: "About us", isActive: true), write: true, ref left);
 
-        Assert.True(existing.Active);
+        Assert.False(existing.Active);
+        Assert.Empty(filled);
     }
 
     [Fact]
-    public void MergePageScalars_TargetActiveTrue_YamlHasFalse_Preserves()
+    public void FillPage_PageSwitchedOn_StaysOn()
     {
         var existing = new Page { Active = true };
-        var dto = MakeDto(menuText: "x", isActive: false);
         int left = 0;
 
-        InvokeMergePageScalars(existing, dto, ref left);
+        ContentDeserializer.FillPage(existing, MakeDto(menuText: "x", isActive: false), write: true, ref left);
 
         Assert.True(existing.Active);
     }
 
-    // -----------------------------------------------------------------------
-    // Pure helper behaviour: ApplyPagePropertiesWithMerge on a real Page.
-    // Covers D-04 per-property sub-object merge.
-    // -----------------------------------------------------------------------
+    [Fact]
+    public void FillPage_FlagsAndNumbersThePageHolds_AreValues_AlsoWhenFalseOrZero()
+    {
+        var existing = new Page
+        {
+            MenuText = "x", UrlName = "x", Sort = 0, Hidden = false, Allowclick = false, Allowsearch = false,
+            ShowInSitemap = false, ShowInLegend = false, SslMode = 0, Noindex = false, Nofollow = false,
+            HideForPhones = false, IsFolder = false, LayoutApplyToSubPages = false
+        };
+        var dto = MakeDto(menuText: "x", isActive: true) with
+        {
+            SortOrder = 7, Hidden = true, Allowclick = true, Allowsearch = true, ShowInSitemap = true, ShowInLegend = true,
+            SslMode = 2, IsFolder = true, LayoutApplyToSubPages = true,
+            Seo = new SerializedSeoSettings { Noindex = true, Nofollow = true },
+            Visibility = new SerializedVisibilitySettings { HideForPhones = true }
+        };
+        int left = 0;
+
+        var filled = ContentDeserializer.FillPage(existing, dto, write: true, ref left);
+
+        Assert.Empty(filled);
+        Assert.Equal(0, existing.Sort);
+        Assert.False(existing.Hidden);
+        Assert.False(existing.Allowclick);
+        Assert.False(existing.Allowsearch);
+        Assert.False(existing.ShowInSitemap);
+        Assert.False(existing.ShowInLegend);
+        Assert.Equal(0, existing.SslMode);
+        Assert.False(existing.Noindex);
+        Assert.False(existing.Nofollow);
+        Assert.False(existing.HideForPhones);
+        Assert.False(existing.IsFolder);
+        Assert.False(existing.LayoutApplyToSubPages);
+    }
 
     [Fact]
-    public void ApplyPagePropertiesWithMerge_TargetMetaTitleNull_YamlHasValue_Fills()
+    public void FillPage_EmptyMetaTitle_IsFilled()
     {
         var existing = new Page();   // MetaTitle defaults to empty
         var dto = MakeDto(menuText: "x") with
@@ -252,46 +260,64 @@ public class ContentDeserializerMergeModeTests
         };
         int left = 0;
 
-        InvokeApplyPagePropertiesWithMerge(existing, dto, ref left);
+        ContentDeserializer.FillPage(existing, dto, write: true, ref left);
 
         Assert.Equal("Swift Title", existing.MetaTitle);
     }
 
     [Fact]
-    public void ApplyPagePropertiesWithMerge_TargetMetaTitleSet_YamlHasDifferent_Preserves()
+    public void FillPage_SeoIsFilledPerValue_NotAsAWhole()
     {
-        var existing = new Page { MetaTitle = "Customer Tweak" };
-        var dto = MakeDto(menuText: "x") with
-        {
-            Seo = new SerializedSeoSettings { MetaTitle = "YAML Default" }
-        };
-        int left = 0;
-
-        InvokeApplyPagePropertiesWithMerge(existing, dto, ref left);
-
-        Assert.Equal("Customer Tweak", existing.MetaTitle);
-        Assert.True(left >= 1, $"Expected some preserved-fields; got left={left}");
-    }
-
-    [Fact]
-    public void ApplyPagePropertiesWithMerge_SeoMetaTitleSet_DescriptionEmpty_FillsDescriptionOnly_D04()
-    {
-        // D-04: sub-object DTOs are NOT atomic; MetaTitle preserved, Description filled.
         var existing = new Page { MetaTitle = "Keep Title", Description = "" };
         var dto = MakeDto(menuText: "x") with
         {
-            Seo = new SerializedSeoSettings
-            {
-                MetaTitle = "YAML Default Title",
-                Description = "YAML Description"
-            }
+            Seo = new SerializedSeoSettings { MetaTitle = "YAML Default Title", Description = "YAML Description" }
         };
         int left = 0;
 
-        InvokeApplyPagePropertiesWithMerge(existing, dto, ref left);
+        ContentDeserializer.FillPage(existing, dto, write: true, ref left);
 
         Assert.Equal("Keep Title", existing.MetaTitle);
         Assert.Equal("YAML Description", existing.Description);
+        Assert.True(left >= 1);
+    }
+
+    [Fact]
+    public void FillPage_NothingToFillWith_IsNoFill()
+    {
+        // A fill counts only when it puts a value in: an empty value in the document fills nothing,
+        // so a run on a host that is already as the document says reports nothing.
+        var existing = new Page { MenuText = "x", UrlName = "x" };
+        var dto = MakeDto(menuText: "x") with { Seo = new SerializedSeoSettings { MetaTitle = "", Description = "" } };
+        int left = 0;
+
+        Assert.Empty(ContentDeserializer.FillPage(existing, dto, write: true, ref left));
+    }
+
+    [Fact]
+    public void FillPage_DryRun_NamesWhatTheLiveRunFills_AndWritesNothing()
+    {
+        Page Host() => new() { MenuText = "", UrlName = "x", Description = "", Active = false };
+        var dto = MakeDto(menuText: "Menu", isActive: true) with
+        {
+            ExactUrl = "/about", TopImage = "/Files/Images/top.jpg",
+            Seo = new SerializedSeoSettings { Description = "About us" }
+        };
+        int left = 0;
+
+        var dry = Host();
+        var would = ContentDeserializer.FillPage(dry, dto, write: false, ref left);
+        var live = Host();
+        var did = ContentDeserializer.FillPage(live, dto, write: true, ref left);
+
+        Assert.Equal(did, would);
+        Assert.Equal(new[] { "MenuText", "ExactUrl", "TopImage", "Description" }, would.Select(f => f.Name).ToArray());
+        Assert.Equal("", dry.MenuText);
+        Assert.True(string.IsNullOrEmpty(dry.ExactUrl));
+        Assert.Equal("", dry.Description);
+        Assert.Equal("Menu", live.MenuText);
+        Assert.Equal("/about", live.ExactUrl);
+        Assert.False(live.Active);
     }
 
     // -----------------------------------------------------------------------
@@ -299,35 +325,23 @@ public class ContentDeserializerMergeModeTests
     // -----------------------------------------------------------------------
 
     [Fact]
-    public void MergePageScalars_AllFieldsAlreadySet_ReturnsZeroFilled()
+    public void FillPage_AllValuesAlreadySet_FillsNothing()
     {
         var existing = new Page
         {
-            MenuText = "x",
-            UrlName = "x",
-            Active = true,
-            Sort = 1,
-            ItemType = "Item",
-            LayoutTemplate = "Layout",
-            LayoutApplyToSubPages = true,
-            IsFolder = true,
-            TreeSection = "Tree"
+            MenuText = "x", UrlName = "x", Active = true, Sort = 1, ItemType = "Item",
+            LayoutTemplate = "Layout", LayoutApplyToSubPages = true, IsFolder = true, TreeSection = "Tree"
         };
         var dto = MakeDto(menuText: "other", isActive: true) with
         {
-            UrlName = "other",
-            SortOrder = 2,
-            ItemType = "Other",
-            Layout = "OtherLayout",
-            LayoutApplyToSubPages = true,
-            IsFolder = true,
-            TreeSection = "Other"
+            UrlName = "other", SortOrder = 2, ItemType = "Other", Layout = "OtherLayout",
+            LayoutApplyToSubPages = true, IsFolder = true, TreeSection = "Other"
         };
         int left = 0;
 
-        var filled = InvokeMergePageScalars(existing, dto, ref left);
+        var filled = ContentDeserializer.FillPage(existing, dto, write: true, ref left);
 
-        Assert.Equal(0, filled);
+        Assert.Empty(filled);
         Assert.True(left > 0);
     }
 
@@ -346,30 +360,6 @@ public class ContentDeserializerMergeModeTests
             SortOrder = 1,
             IsActive = isActive
         };
-    }
-
-    private static int InvokeMergePageScalars(Page existing, SerializedPage dto, ref int left)
-    {
-        var t = typeof(ContentDeserializer);
-        var flags = BindingFlags.Static | BindingFlags.NonPublic;
-        var m = t.GetMethod("MergePageScalars", flags);
-        Assert.NotNull(m);
-        var args = new object?[] { existing, dto, left };
-        var result = m!.Invoke(null, args);
-        left = (int)args[2]!;
-        return (int)result!;
-    }
-
-    private static int InvokeApplyPagePropertiesWithMerge(Page existing, SerializedPage dto, ref int left)
-    {
-        var t = typeof(ContentDeserializer);
-        var flags = BindingFlags.Static | BindingFlags.NonPublic;
-        var m = t.GetMethod("ApplyPagePropertiesWithMerge", flags);
-        Assert.NotNull(m);
-        var args = new object?[] { existing, dto, left };
-        var result = m!.Invoke(null, args);
-        left = (int)args[2]!;
-        return (int)result!;
     }
 
     private static string NormalizeWhitespace(string source) =>

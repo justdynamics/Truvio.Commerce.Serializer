@@ -104,7 +104,8 @@ public class ItemListWiringTests
     {
         // Every SaveItemFields / MergeItemFields call that takes a paragraph's or page's fields
         // takes them without the document's list fields; the source-wins ones protect them too.
-        Assert.Equal(6, Count(Deserializer, "ItemListWriter.FieldsWithoutLists(dto.Fields, dto.ItemLists)"));
+        // The two merge dry runs (page, paragraph) read the same fields as the fill they report.
+        Assert.Equal(8, Count(Deserializer, "ItemListWriter.FieldsWithoutLists(dto.Fields, dto.ItemLists)"));
         // Four writes, and the dry run's diff of the same write (owner decision D).
         Assert.Equal(5, Count(Deserializer, "ItemListWriter.Protect("));
         Assert.Contains("var protectedFields = ItemListWriter.Protect(excluded, lists);", Deserializer);
@@ -335,7 +336,7 @@ public class ItemListWiringTests
     {
         var merge = Method(Deserializer, "private void MergeParagraph(");
 
-        Assert.Contains("if (filled == 0 && listFill.Changes == 0) ctx.Skipped++; else ctx.Updated++;", merge);
+        Assert.Contains("if (filled == 0 && listFill.Changes == 0 && fieldFills.Count == 0) ctx.Skipped++; else ctx.Updated++;", merge);
     }
 
     [Fact]
