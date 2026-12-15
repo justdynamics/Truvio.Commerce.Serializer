@@ -9,6 +9,8 @@ starts at 1.0.3-beta.
 
 ## Unreleased
 
+## 1.1.1-beta
+
 ### Fixed
 
 - **A table row is compared over the columns its document carries** (#73). A row was
