@@ -8,9 +8,8 @@ public record SerializedArea
 
     /// <summary>
     /// The Area's UniqueId GUID, captured from the source environment during serialization.
-    /// Informational only — NOT used for identity resolution during deserialization.
-    /// The target area is resolved by the numeric AreaId from the predicate configuration.
-    /// This GUID is preserved for traceability and potential future cross-environment matching.
+    /// The target is resolved by numeric AreaId. Prepared packages also require
+    /// this GUID to match before any existing pages can be used as references.
     /// </summary>
     public required Guid AreaId { get; init; }
     public required string Name { get; init; }

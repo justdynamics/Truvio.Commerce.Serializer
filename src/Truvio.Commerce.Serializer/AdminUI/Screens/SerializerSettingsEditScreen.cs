@@ -25,6 +25,10 @@ public sealed class SerializerSettingsEditScreen : EditScreenBase<SerializerSett
                 EditorFor(m => m.ShowReplaceIndicators),
                 EditorFor(m => m.ShowMergeIndicators)
             ]),
+            new("Partner releases",
+            [
+                EditorFor(m => m.PartnerReleaseGuide)
+            ]),
             new("Information",
             [
                 EditorFor(m => m.ConfigFilePath),
@@ -36,6 +40,11 @@ public sealed class SerializerSettingsEditScreen : EditScreenBase<SerializerSett
             ])
         ]);
     }
+
+    protected override EditorBase? GetEditor(string property) =>
+        property == nameof(SerializerSettingsModel.PartnerReleaseGuide)
+            ? new Dynamicweb.CoreUI.Editors.Inputs.Textarea { Readonly = true, Rows = 6 }
+            : base.GetEditor(property);
 
     protected override IEnumerable<ActionGroup>? GetScreenActions()
     {

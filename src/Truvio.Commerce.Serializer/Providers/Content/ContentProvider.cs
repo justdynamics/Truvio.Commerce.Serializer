@@ -306,6 +306,7 @@ public class ContentProvider : ISerializationProvider
                 TableName = "Content",
                 Errors = result.Errors.ToList(),
                 ItemLists = result.ItemLists,
+                Records = result.Records,
                 SourceToTargetPageMap = map,
                 PendingEcomLanguageChecks = deserializer.PendingEcomLanguageChecks.ToList()
             };

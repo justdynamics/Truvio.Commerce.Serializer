@@ -279,6 +279,10 @@ public class SerializerOrchestrator
                 $"Manifest not found at {Path.Combine(modeRoot, $"{modeName}-manifest.json")}. " +
                 "Run serialize first to produce the manifest, then re-run deserialize.");
 
+        // Check the complete inventory before scope narrowing reads a tree or drops files.
+        ManifestFileValidation.Validate(manifest, modeRoot, mode);
+        if (manifest.PreparedFiles != null)
+            throw new InvalidOperationException("A prepared package must run as reviewed, without an inline scope.");
         var selected = ScopedManifest.SelectForScope(manifest.Entries, scope, entry => ReadContentPagePaths(modeRoot, entry));
         log?.Invoke($"=== Inline scope '{scope.Name}': {selected.Count} of {manifest.Entries.Count} manifest entries selected ===");
 
@@ -337,6 +341,17 @@ public class SerializerOrchestrator
     {
         if (manifest is null) throw new ArgumentNullException(nameof(manifest));
 
+        ManifestFileValidation.Validate(manifest, contentRoot, mode);
+        var entries = manifest.Entries;
+        if (manifest.PreparedFiles != null)
+        {
+            if (providerFilter != null)
+                throw new InvalidOperationException("A prepared package must run as reviewed, without a provider filter.");
+            entries = entries.Select(e => e is ContentEntry c ? c with { IsPrepared = true } : e).ToList();
+            foreach (var entry in entries.OfType<ContentEntry>())
+                ContentDeserializer.ValidatePreparedTarget(entry, Path.Combine(contentRoot, "_content"));
+        }
+
         // MANIFEST-05 envelope precedence (same rule as the modeRoot overload).
         var effectiveExcludeFields = manifest.ExcludeFieldsByItemType.Count > 0
             ? (IReadOnlyDictionary<string, List<string>>)manifest.ExcludeFieldsByItemType
@@ -345,8 +360,9 @@ public class SerializerOrchestrator
             ? (IReadOnlyDictionary<string, List<string>>)manifest.ExcludeXmlElementsByType
             : excludeXmlElementsByType;
 
-        return DeserializeEntries(manifest.Entries, contentRoot, mode, strategy, log, isDryRun,
-            providerFilter, escalator, effectiveExcludeFields, effectiveExcludeXml);
+        return DeserializeEntries(entries, contentRoot, mode, strategy, log, isDryRun,
+            providerFilter, escalator, effectiveExcludeFields, effectiveExcludeXml,
+            isPrepared: manifest.PreparedFiles != null);
     }
 
     /// <summary>
@@ -418,7 +434,8 @@ public class SerializerOrchestrator
         StrictModeEscalator? escalator,
         IReadOnlyDictionary<string, List<string>>? excludeFieldsByItemType,
         IReadOnlyDictionary<string, List<string>>? excludeXmlElementsByType,
-        bool isScoped = false)
+        bool isScoped = false,
+        bool isPrepared = false)
     {
         // Engine issue #12: gate every entry's serviceCaches against DwCacheServiceRegistry
         // here — the first statement of the only dispatch site — so an unknown name fails the
@@ -535,7 +552,14 @@ public class SerializerOrchestrator
         // A scoped pass finalizes deferred page links only: rewriting every replace area's item
         // fields would reach outside the scope. The next full merge pass finalizes those.
         if (!isDryRun && mode == SerializerMode.Merge && providerFilter is null)
-            FinalizeReplaceAreaLinks(modeRoot, wrappedLog, includeAreaItemLinks: !isScoped);
+        {
+            // A prepared merge is self-contained. An old sibling export cannot supply pages,
+            // rewrite area settings or replay deferred work from a different release.
+            if (isPrepared)
+                DeferredLinkLedger.Finalize(modeRoot, aggregatedPageMap, wrappedLog);
+            else
+                FinalizeReplaceAreaLinks(modeRoot, wrappedLog, includeAreaItemLinks: !isScoped);
+        }
 
         // Phase 37-04 STRICT-01: end-of-run gate. CONTEXT line 99-100 — strict-mode
         // CumulativeStrictModeException is routed into both the run-level errors list AND

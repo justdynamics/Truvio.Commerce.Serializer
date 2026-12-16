@@ -329,7 +329,7 @@ public class MergeLinkScopeTests
     {
         var start = IndexOf("private void MergeParagraph(");
         var had = IndexOf("var hadModuleSettings = !string.IsNullOrWhiteSpace(existing.ModuleSettings);", start);
-        var fill = IndexOf("MergeParagraphScalars(existing, dto, ref left, out var filledSettingPaths);", start);
+        var fill = IndexOf("MergeParagraphScalars(existing, dto, ref left, out var filledSettingPaths, !_isDryRun, out var itemType);", start);
         Assert.True(had < fill);
         // Existing settings are recorded with what the run filled into them, never as a blanket "kept".
         IndexOf("_mergeLinkScope.RecordModuleSettingsFill(existingParagraphId, filledSettingPaths);", start);

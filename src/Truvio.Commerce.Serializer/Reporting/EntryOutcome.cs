@@ -43,6 +43,7 @@ public sealed record EntryOutcome
 
     /// <summary>Content ownership R7: item list counts of a Content entry; zero otherwise.</summary>
     public Serialization.ItemListCounts ItemLists { get; init; } = Serialization.ItemListCounts.Zero;
+    public IReadOnlyList<Serialization.ContentRecord> Records { get; init; } = Array.Empty<Serialization.ContentRecord>();
     public TimeSpan Duration { get; init; }
 
     /// <summary>
@@ -74,6 +75,7 @@ public sealed record EntryOutcome
             Warnings = r.Warnings.ToList(),
             Counts = ProviderCounts.From(r),
             ItemLists = r.ItemLists,
+            Records = r.Records,
             Duration = duration
         };
     }

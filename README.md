@@ -2,6 +2,8 @@
 
 **Git-versioned content and data sync for Truvio Commerce 10.**
 
+**Experimental branch** · [Prepare and preview one feature from a partner repository](docs/partner-releases.md). This branch adds a local packaging tool, exact inventory checks and per-record merge results. Prepared packages require a matching receiver. No published release is implied.
+
 > Truvio Commerce is the platform formerly known as Dynamicweb. The platform's
 > NuGet packages, API namespaces, and host binaries still carry the `Dynamicweb`
 > name (e.g. the `Dynamicweb` and `Dynamicweb.Host.Suite` packages), and this project's

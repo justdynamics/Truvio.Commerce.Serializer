@@ -26,6 +26,7 @@ public sealed class DeserializeResultModel
     public int TotalUpdated { get; set; }
     public int TotalSkipped { get; set; }
     public int TotalFailed { get; set; }
+    public int TotalDeleted { get; set; }
 
     /// <summary>One element per walked manifest entry, in dispatch order.</summary>
     public List<DeserializeEntryModel> Entries { get; set; } = new();
@@ -56,6 +57,13 @@ public sealed class DeserializeEntryModel
     public int Updated { get; set; }
     public int Skipped { get; set; }
     public int Failed { get; set; }
+    public int Deleted { get; set; }
+
+    /// <summary>
+    /// Pages, grid rows and paragraphs in processing order for both preview and write.
+    /// Kept and unchanged records contribute to Skipped. SQL entries report counts only.
+    /// </summary>
+    public IReadOnlyList<Serialization.ContentRecord> Records { get; set; } = Array.Empty<Serialization.ContentRecord>();
 
     /// <summary>
     /// Content ownership R7: what the entry did (dry run: would do) to item lists: lists and

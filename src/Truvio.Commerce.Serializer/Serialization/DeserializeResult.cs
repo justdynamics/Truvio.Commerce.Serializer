@@ -1,7 +1,11 @@
 namespace Truvio.Commerce.Serializer.Serialization;
 
+/// <summary>One content document, identified by its stable GUID. No field values are returned.</summary>
+public sealed record ContentRecord(string Kind, Guid Id, string Action, string? Reason = null);
+
 public record DeserializeResult
 {
+    public IReadOnlyList<ContentRecord> Records { get; init; } = Array.Empty<ContentRecord>();
     public int Created { get; init; }
     public int Updated { get; init; }
     public int Skipped { get; init; }

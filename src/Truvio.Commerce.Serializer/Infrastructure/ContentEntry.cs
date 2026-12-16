@@ -51,4 +51,8 @@ public sealed record ContentEntry : ManifestEntry
     /// </summary>
     [JsonIgnore]
     public bool StubUnlistedAncestors { get; init; }
+
+    /// <summary>Set only after checking the prepared inventory and before target preflight.</summary>
+    [JsonIgnore]
+    public bool IsPrepared { get; init; }
 }

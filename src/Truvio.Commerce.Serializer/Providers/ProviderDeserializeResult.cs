@@ -22,6 +22,7 @@ public record ProviderDeserializeResult
 
     /// <summary>Content ownership R7: item list counts of a Content entry (zero for every other provider).</summary>
     public Serialization.ItemListCounts ItemLists { get; init; } = Serialization.ItemListCounts.Zero;
+    public IReadOnlyList<Serialization.ContentRecord> Records { get; init; } = Array.Empty<Serialization.ContentRecord>();
     public IReadOnlyList<string> Errors { get; init; } = Array.Empty<string>();
 
     /// <summary>
