@@ -69,7 +69,8 @@ public class SerializerSettingsNodeProviderModeTreeTests : ConfigLoaderValidator
             .Select(n => n.Id)
             .ToList();
 
-        Assert.Equal(4, rootChildren.Count);
+        Assert.Equal(5, rootChildren.Count);
+        Assert.Contains(SerializerSettingsNodeProvider.ReleaseReviewNodeId, rootChildren);
         Assert.Contains(SerializerSettingsNodeProvider.PredicatesNodeId, rootChildren);
         Assert.Contains(SerializerSettingsNodeProvider.ItemTypesNodeId, rootChildren);
         Assert.Contains(SerializerSettingsNodeProvider.XmlTypesNodeId, rootChildren);

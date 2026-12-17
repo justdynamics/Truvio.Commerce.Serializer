@@ -63,6 +63,7 @@ public static class PackageUnzipper
         using var archive = ZipFile.OpenRead(zipPath);
 
         var files = new List<(ZipArchiveEntry Entry, string Name)>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long declaredBytes = 0;
         foreach (var entry in archive.Entries)
         {
@@ -70,6 +71,8 @@ public static class PackageUnzipper
             if (name.EndsWith('/'))
                 continue; // directory entry
 
+            if (!ManifestFileValidation.SafePath(name) || !names.Add(name))
+                throw new PackageRejectedException($"Invalid or duplicate zip entry '{name}'.");
             files.Add((entry, name));
             if (files.Count > limits.MaxEntries)
                 throw new PackageRejectedException(
@@ -114,6 +117,19 @@ public static class PackageUnzipper
             {
                 var contentEntry = ContentProvider.BuildContentEntryForArea(areaId, staging);
                 new ManifestWriter().Write(staging, modeName, new[] { contentEntry });
+            }
+
+            // Validate while the last good tree is still intact. Deserialize repeats
+            // this check since a mode folder can also be copied or modified directly.
+            try
+            {
+                var manifest = new ManifestWriter().Read(staging, modeName)
+                    ?? throw new InvalidOperationException($"Missing {modeName}-manifest.json.");
+                ManifestFileValidation.Validate(manifest, staging, mode);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.Text.Json.JsonException)
+            {
+                throw new PackageRejectedException($"Rejected {modeName} package. {ex.Message}");
             }
 
             SwapIn(staging, target);

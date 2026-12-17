@@ -145,6 +145,16 @@ public class ManifestWriter
                     $"Manifest '{path}' has schemaVersion={version}, expected one of " +
                     $"{string.Join(", ", ManifestSchema.ReadableVersions.OrderBy(x => x))}. " +
                     "Re-run serialize against the current Serializer build to regenerate the manifest.");
+
+            // Dictionary deserialization otherwise silently keeps the last value.
+            // Reject duplicate file hashes, files[] keys, or preparedFiles envelopes.
+            RejectDuplicateKeys(doc.RootElement);
+            if (doc.RootElement.TryGetProperty("paragraphChange", out var change)
+                && change.ValueKind != JsonValueKind.Object)
+                throw new JsonException("Manifest paragraphChange must be an object.");
+            if (doc.RootElement.TryGetProperty("preparedFiles", out var files)
+                && files.ValueKind != JsonValueKind.Object)
+                throw new JsonException("Manifest preparedFiles must be a hash map.");
         }
 
         // (b) Typed deserialize — strict-mode catches unknown properties / missing required.
@@ -161,5 +171,24 @@ public class ManifestWriter
         ManifestSchema.CheckEngineFloor(manifest, path);
 
         return manifest;
+    }
+
+    private static void RejectDuplicateKeys(JsonElement node)
+    {
+        if (node.ValueKind == JsonValueKind.Object)
+        {
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in node.EnumerateObject())
+            {
+                if (!keys.Add(property.Name))
+                    throw new JsonException($"Duplicate manifest key '{property.Name}'.");
+                RejectDuplicateKeys(property.Value);
+            }
+        }
+        else if (node.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var element in node.EnumerateArray())
+                RejectDuplicateKeys(element);
+        }
     }
 }

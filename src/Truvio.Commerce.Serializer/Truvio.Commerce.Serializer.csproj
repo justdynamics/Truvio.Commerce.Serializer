@@ -36,6 +36,11 @@
     <!-- The Swift starter is also embedded so the settings screen's "Get started" action can
          apply it (with a chosen areaId) without any file having to exist on disk first. -->
     <EmbeddedResource Include="Configuration\swift-starter.json" />
+    <!-- Custom Dynamo skills are Markdown files under Files/Dynamo/Skills. Keep the
+         vendor filename separate from any customer-authored variant. -->
+    <None Update="Skills\serializer-release-review.md" Pack="true"
+          PackagePath="Files\Dynamo\Skills\Truvio.Serializer\serializer-release-review.md" />
+    <EmbeddedResource Include="AdminUI\ReleaseReview\Review.html" LogicalName="Serializer.Review.html" />
     <!-- Ship the Swift starter into the host's Files/System/Serializer/ on app-store install.
          DW10's NuGetAddinProvider extracts ONLY the package's top-level Files\ folder into the
          live archive (archive.GetFiles("Files") -> SystemInformation.MapPath("/Files"), leading

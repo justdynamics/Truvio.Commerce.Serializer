@@ -309,21 +309,89 @@ public class ContentDeserializer
     // Write context — carries mutable state through the recursive tree walk
     // -------------------------------------------------------------------------
 
-    private class WriteContext
+    internal enum Change { Created, Updated, Preserved, Skipped, Failed }
+
+    internal sealed class WriteContext
     {
         public int TargetAreaId { get; set; }
         public int ParentPageId { get; set; }  // 0 for root pages
         public Dictionary<Guid, int> PageGuidCache { get; set; } = new();
         public HashSet<Guid> FailedParentGuids { get; set; } = new();
         public List<string> Errors { get; set; } = new();
-        public int Created { get; set; }
-        public int Updated { get; set; }
-        public int Skipped { get; set; }
-        public int Failed { get; set; }
+        // A simulated page has no numeric id. Never ask the host for the children
+        // of -1. On an existing page use the real paragraph cache even when the
+        // package would create a row (editors may have moved a paragraph).
+        public Func<int, Dictionary<Guid, int>> LoadGridRows { get; init; } = id =>
+            Services.Grids.GetGridRowsByPageId(id).Where(row => row.UniqueId != Guid.Empty)
+                .ToDictionary(row => row.UniqueId, row => row.ID);
+        public Func<int, Dictionary<Guid, (int Id, int Row, int Column)>> LoadParagraphs { get; init; } = id =>
+            Services.Paragraphs.GetParagraphsByPageId(id).Where(p => p.UniqueId != Guid.Empty)
+                .ToDictionary(p => p.UniqueId, p => (p.ID, p.GridRowId, p.GridRowColumn));
+
+        private readonly List<ContentRecord> _records = new();
+        public void Record(SerializedPage page, Change action, string? reason = null) =>
+            _records.Add(new("Page", page.PageUniqueId, action.ToString(), reason));
+        public void Record(SerializedGridRow row, Change action, string? reason = null) =>
+            _records.Add(new("GridRow", row.Id, action.ToString(), reason));
+        public void Record(SerializedParagraph paragraph, Change action, string? reason = null) =>
+            _records.Add(new("Paragraph", paragraph.ParagraphUniqueId, action.ToString(), reason));
+
+        public DeserializeResult Result() => new()
+        {
+            Records = _records,
+            Created = _records.Count(r => r.Action == nameof(Change.Created)),
+            Updated = _records.Count(r => r.Action == nameof(Change.Updated)),
+            Skipped = _records.Count(r => r.Action is nameof(Change.Preserved) or nameof(Change.Skipped)),
+            Failed = _records.Count(r => r.Action == nameof(Change.Failed)),
+            Errors = Errors
+        };
+
         /// <summary>Fields excluded from serialization — must NOT be nulled out during deserialization.</summary>
         public IReadOnlySet<string>? ExcludeFields { get; set; }
         /// <summary>Per-item-type field exclusions from config-level dictionary.</summary>
         public IReadOnlyDictionary<string, List<string>>? ExcludeFieldsByItemType { get; set; }
+    }
+
+    // A prepared release may create its selected rows and paragraphs, but never
+    // a missing website or page from a reference-only document. Validate the
+    // complete tree before dispatch, and the materialized tree again before use.
+    internal static void ValidatePreparedTarget(ContentEntry entry, string contentRoot)
+    {
+        var area = new FileSystemStore().ReadTree(contentRoot, entry.AreaName);
+        var ids = Services.Pages.GetPagesByAreaID(entry.AreaId).Select(p => p.UniqueId).ToHashSet();
+        ValidatePreparedReferences(area, Services.Areas.GetArea(entry.AreaId)?.UniqueId, ids);
+    }
+
+    internal static void ValidatePreparedReferences(SerializedArea area, Guid? targetAreaId, IReadOnlySet<Guid> pageIds)
+    {
+        if (area.AreaId == Guid.Empty || area.AreaId != targetAreaId)
+            throw new InvalidDataException($"Prepared release requires existing target area {area.AreaId}.");
+        if (area.Pages.Count == 0)
+            throw new InvalidDataException("Prepared release contains no page references.");
+
+        static void CheckOwnership(DocumentHeader? header)
+        {
+            if (DocumentHeader.ParseMode(header) != SerializerMode.Merge || !DocumentHeader.IsKeep(header))
+                throw new InvalidDataException("Prepared release requires merge ownership and onExisting keep.");
+        }
+        CheckOwnership(area.Ownership);
+        var pending = new Stack<SerializedPage>(area.Pages);
+        while (pending.TryPop(out var page))
+        {
+            if (page.PageUniqueId == Guid.Empty || !pageIds.Contains(page.PageUniqueId))
+                throw new InvalidDataException($"Prepared release requires existing page {page.PageUniqueId} in the target area.");
+            CheckOwnership(page.Ownership);
+            foreach (var row in page.GridRows)
+            {
+                CheckOwnership(row.Ownership);
+                foreach (var paragraph in row.Columns.SelectMany(column => column.Paragraphs))
+                    CheckOwnership(paragraph.Ownership);
+            }
+            foreach (var paragraph in page.Paragraphs)
+                CheckOwnership(paragraph.Ownership);
+            foreach (var child in page.Children)
+                pending.Push(child);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -396,6 +464,9 @@ public class ContentDeserializer
             Services.Pages.GetPagesByAreaID(_entry.AreaId)
                 .Where(p => p.UniqueId != Guid.Empty)
                 .Select(p => p.UniqueId));
+
+        if (_entry.IsPrepared)
+            ValidatePreparedReferences(area, Services.Areas.GetArea(_entry.AreaId)?.UniqueId, preExistingPageGuids);
 
         var result = DeserializePredicate(_entry, area, globalPageGuidCache, allAreaPages);
         int totalCreated = result.Created;
@@ -541,6 +612,7 @@ public class ContentDeserializer
             Skipped = totalSkipped,
             Failed = totalFailed,
             Errors = allErrors,
+            Records = result.Records,
             ItemLists = ItemListTotals
         };
 
@@ -566,6 +638,8 @@ public class ContentDeserializer
     private List<SerializedPage> ReadSiblingModePages()
     {
         var result = new List<SerializedPage>();
+        if (_entry.IsPrepared)
+            return result;
         try
         {
             if (!string.Equals(Path.GetFileName(_contentRoot.TrimEnd('/', '\\')), "_content", StringComparison.OrdinalIgnoreCase))
@@ -1045,15 +1119,7 @@ public class ContentDeserializer
         }
         allAreaPages?.AddRange(area.Pages);
 
-        return new DeserializeResult
-        {
-            Created = ctx.Created,
-            Updated = ctx.Updated,
-            Skipped = ctx.Skipped,
-            Failed = ctx.Failed,
-            Errors = ctx.Errors,
-            ItemLists = ItemListTotals
-        };
+        return ctx.Result() with { ItemLists = ItemListTotals };
     }
 
     // -------------------------------------------------------------------------
@@ -1283,12 +1349,12 @@ public class ContentDeserializer
     // Page deserialization
     // -------------------------------------------------------------------------
 
-    private void DeserializePageSafe(SerializedPage dto, WriteContext ctx)
+    internal void DeserializePageSafe(SerializedPage dto, WriteContext ctx)
     {
         // Cascade skip: if any ancestor failed, skip this page and all its children
         if (ctx.FailedParentGuids.Contains(dto.PageUniqueId))
         {
-            ctx.Skipped++;
+            ctx.Record(dto, Change.Skipped, "Parent failed");
             Log($"SKIPPED page {dto.PageUniqueId} ('{dto.MenuText}') — parent failed");
             return;
         }
@@ -1302,25 +1368,10 @@ public class ContentDeserializer
         {
             int resolvedId = DeserializePage(dto, ctx);
 
-            // In dry-run mode, don't attempt grid rows/children with synthetic -1 ID
-            if (resolvedId < 0 && _isDryRun)
-            {
-                // Still log children would be processed
-                foreach (var child in dto.Children)
-                {
-                    Log($"[DRY-RUN] SKIP child {child.PageUniqueId} ('{child.MenuText}') — parent is CREATE in dry-run");
-                    ctx.Skipped++;
-                }
-                return;
-            }
-
-            if (resolvedId < 0)
+            if (resolvedId < 0 && !_isDryRun)
                 return;
 
-            // Process grid rows for this page
-            var gridRowCache = Services.Grids.GetGridRowsByPageId(resolvedId)
-                .Where(gr => gr.UniqueId != Guid.Empty)
-                .ToDictionary(gr => gr.UniqueId, gr => gr.ID);
+            var gridRowCache = resolvedId < 0 ? new Dictionary<Guid, int>() : ctx.LoadGridRows(resolvedId);
 
             foreach (var row in dto.GridRows)
             {
@@ -1342,7 +1393,7 @@ public class ContentDeserializer
         }
         catch (Exception ex)
         {
-            ctx.Failed++;
+            ctx.Record(dto, Change.Failed);
             var msg = $"ERROR deserializing page {dto.PageUniqueId} ('{dto.MenuText}'): {ex.Message}";
             ctx.Errors.Add(msg);
             Log(msg);
@@ -1373,7 +1424,7 @@ public class ContentDeserializer
                 LogDryRunItemListCreate(dto.ItemLists);
                 if (dto.Permissions.Count > 0)
                     Log($"[DRY-RUN] Would apply {dto.Permissions.Count} permission(s) to page {dto.PageUniqueId}");
-                ctx.Created++;
+                ctx.Record(dto, Change.Created);
                 return -1;
             }
 
@@ -1429,7 +1480,7 @@ public class ContentDeserializer
                 ResyncMenuTextAfterItemWrite(saved.ID, dto);
             }
 
-            ctx.Created++;
+            ctx.Record(dto, Change.Created);
             Log($"CREATED page {dto.PageUniqueId} -> ID={saved.ID}");
             _permissionMapper.ApplyPermissions(saved.ID, "Page", dto.Permissions);
             return saved.ID;
@@ -1443,7 +1494,7 @@ public class ContentDeserializer
             if (ShouldKeep(dto.Ownership, $"page {dto.PageUniqueId} ('{dto.MenuText}')"))
             {
                 _kept.PageIds.Add(existingId);
-                ctx.Skipped++;
+                ctx.Record(dto, Change.Preserved, "onExisting: keep");
                 Log($"{(_isDryRun ? "[DRY-RUN] " : "")}KEPT page {dto.PageUniqueId} (ID={existingId}): onExisting: keep, the existing page is left as it is");
                 return existingId;
             }
@@ -1522,8 +1573,8 @@ public class ContentDeserializer
                 // (Intentionally absent: no _permissionMapper.ApplyPermissions call here.)
 
                 // D-11: new log format + counter repurpose.
-                if (filled == 0) ctx.Skipped++;
-                else ctx.Updated++;
+                if (filled == 0) ctx.Record(dto, Change.Preserved, "No changes");
+                else ctx.Record(dto, Change.Updated);
                 Log($"Merge-fill: page {dto.PageUniqueId} (ID={existingId}) - {filled} filled, {left} left");
 
                 // D-07: child recursion (gridrows -> columns -> paragraphs) continues below and
@@ -1581,7 +1632,7 @@ public class ContentDeserializer
 
             ResyncMenuTextAfterItemWrite(existingId, dto);
 
-            ctx.Updated++;
+            ctx.Record(dto, Change.Updated);
             Log($"UPDATED page {dto.PageUniqueId} (ID={existingId})");
             _permissionMapper.ApplyPermissions(existingId, "Page", dto.Permissions);
             return existingId;
@@ -1602,28 +1653,33 @@ public class ContentDeserializer
         {
             int resolvedGridRowId = DeserializeGridRow(dto, pageId, gridRowCache, ctx);
 
-            if (resolvedGridRowId < 0 && _isDryRun)
+            // A negative row id is only a placeholder during preview. Its
+            // paragraphs must still go through their own identity and keep checks.
+            if (resolvedGridRowId < 0 && !_isDryRun)
                 return;
 
-            if (resolvedGridRowId < 0)
-                return;
-
-            // Build paragraph GUID cache for this page
-            var paragraphCache = Services.Paragraphs.GetParagraphsByPageId(pageId)
-                .Where(p => p.UniqueId != Guid.Empty)
-                .ToDictionary(p => p.UniqueId, p => p.ID);
+            var paragraphCache = pageId < 0 ? new() : ctx.LoadParagraphs(pageId);
 
             foreach (var column in dto.Columns)
             {
+                // Swift may display only the first paragraph. A preserved paragraph may
+                // have moved, so count its actual target placement, not its YAML slot.
+                string? createReason = null;
+                if (_entry.IsPrepared && dto.ItemType == "Swift-v2_Row" &&
+                    ((resolvedGridRowId > 0 && paragraphCache.Values.Any(p =>
+                        p.Row == resolvedGridRowId && p.Column == column.Id)) ||
+                     column.Paragraphs.Count(p => !paragraphCache.ContainsKey(p.ParagraphUniqueId)) > 1))
+                    createReason = "Swift may render only one paragraph in this column. Use an empty column or a new row, or review an explicit update to the visible paragraph.";
+
                 foreach (var para in column.Paragraphs)
                 {
-                    DeserializeParagraphSafe(para, pageId, resolvedGridRowId, column.Id, paragraphCache, ctx);
+                    DeserializeParagraphSafe(para, pageId, resolvedGridRowId, column.Id, paragraphCache, ctx, createReason);
                 }
             }
         }
         catch (Exception ex)
         {
-            ctx.Failed++;
+            ctx.Record(dto, Change.Failed);
             var msg = $"ERROR deserializing grid row {dto.Id} on page {pageId}: {ex.Message}";
             ctx.Errors.Add(msg);
             Log(msg);
@@ -1646,7 +1702,7 @@ public class ContentDeserializer
                 Log($"[DRY-RUN] CREATE grid row {dto.Id} (sort={dto.SortOrder}) on page {pageId}");
                 if (dto.Permissions.Count > 0)
                     Log($"[DRY-RUN] Would apply {dto.Permissions.Count} permission(s) to grid row {dto.Id}");
-                ctx.Created++;
+                ctx.Record(dto, Change.Created);
                 return -1;
             }
 
@@ -1706,7 +1762,7 @@ public class ContentDeserializer
             }
 
             var newGridRowId = saved.ID;
-            ctx.Created++;
+            ctx.Record(dto, Change.Created);
             Log($"CREATED grid row {dto.Id} -> ID={newGridRowId} on page {pageId}");
             _permissionMapper.ApplyPermissions(newGridRowId, "GridRow", dto.Permissions);
             return newGridRowId;
@@ -1718,7 +1774,7 @@ public class ContentDeserializer
             // with their own headers.
             if (ShouldKeep(dto.Ownership, $"grid row {dto.Id} on page {pageId}"))
             {
-                ctx.Skipped++;
+                ctx.Record(dto, Change.Preserved, "onExisting: keep");
                 Log($"{(_isDryRun ? "[DRY-RUN] " : "")}KEPT grid row {dto.Id} (ID={existingGridRowId}): onExisting: keep, the existing row is left as it is");
                 return existingGridRowId;
             }
@@ -1739,17 +1795,17 @@ public class ContentDeserializer
                 if (existingRow != null && existingRow.Sort != dto.SortOrder && position != dto.SortOrder)
                 {
                     Log($"[DRY-RUN] UPDATE grid row {dto.Id} (ID={existingGridRowId}): Sort: {existingRow.Sort} -> {dto.SortOrder}");
-                    ctx.Updated++;
+                    ctx.Record(dto, Change.Updated);
                 }
                 else if (existingRow != null && existingRow.Sort != dto.SortOrder)
                 {
                     Log($"[DRY-RUN] SKIP grid row {dto.Id} (ID={existingGridRowId}) (unchanged position {position}; its Sort number {existingRow.Sort} is renumbered to {dto.SortOrder})");
-                    ctx.Skipped++;
+                    ctx.Record(dto, Change.Preserved, "No changes");
                 }
                 else
                 {
                     Log($"[DRY-RUN] SKIP grid row {dto.Id} (ID={existingGridRowId}) (unchanged)");
-                    ctx.Skipped++;
+                    ctx.Record(dto, Change.Preserved, "No changes");
                 }
                 if (StrategyFor(dto.Ownership) != ConflictStrategy.DestinationWins && dto.Permissions.Count > 0)
                     Log($"[DRY-RUN] Would apply {dto.Permissions.Count} permission(s) to grid row {dto.Id}");
@@ -1787,7 +1843,7 @@ public class ContentDeserializer
                 SaveItemFields(dto.ItemType, existingRow2.ItemId, dto.Fields, gridRowUpdateExclude);
             }
 
-            ctx.Updated++;
+            ctx.Record(dto, Change.Updated);
             Log($"UPDATED grid row {dto.Id} (ID={existingGridRowId})");
             // Permissions NOT applied on Merge UPDATE.
             // (Intentionally absent on the DestinationWins path: no ApplyPermissions call there.)
@@ -1815,9 +1871,7 @@ public class ContentDeserializer
 
         Log($"Page-level paragraphs (GridRowId 0) for page {dto.PageUniqueId} (ID={pageId}): {dto.Paragraphs.Count}");
 
-        var paragraphCache = Services.Paragraphs.GetParagraphsByPageId(pageId)
-            .Where(p => p.UniqueId != Guid.Empty)
-            .ToDictionary(p => p.UniqueId, p => p.ID);
+        var paragraphCache = pageId < 0 ? new() : ctx.LoadParagraphs(pageId);
 
         foreach (var para in dto.Paragraphs)
         {
@@ -1830,16 +1884,17 @@ public class ContentDeserializer
         int pageId,
         int gridRowId,
         int columnId,
-        Dictionary<Guid, int> paragraphCache,
-        WriteContext ctx)
+        Dictionary<Guid, (int Id, int Row, int Column)> paragraphCache,
+        WriteContext ctx,
+        string? createReason = null)
     {
         try
         {
-            DeserializeParagraph(dto, pageId, gridRowId, columnId, paragraphCache, ctx);
+            DeserializeParagraph(dto, pageId, gridRowId, columnId, paragraphCache, ctx, createReason);
         }
         catch (Exception ex)
         {
-            ctx.Failed++;
+            ctx.Record(dto, Change.Failed);
             var msg = $"ERROR deserializing paragraph {dto.ParagraphUniqueId} on page {pageId}: {ex.Message}";
             ctx.Errors.Add(msg);
             Log(msg);
@@ -1851,12 +1906,13 @@ public class ContentDeserializer
         int pageId,
         int gridRowId,
         int columnId,
-        Dictionary<Guid, int> paragraphCache,
-        WriteContext ctx)
+        Dictionary<Guid, (int Id, int Row, int Column)> paragraphCache,
+        WriteContext ctx,
+        string? createReason)
     {
         // Phase 37-05: inline validation removed — manifest pre-flight covers item types.
 
-        if (!paragraphCache.TryGetValue(dto.ParagraphUniqueId, out var existingParagraphId))
+        if (!paragraphCache.TryGetValue(dto.ParagraphUniqueId, out var placement))
         {
             // INSERT path
             if (_isDryRun)
@@ -1867,7 +1923,7 @@ public class ContentDeserializer
                 LogDryRunItemListCreate(dto.ItemLists);
                 if (dto.Permissions.Count > 0)
                     Log($"[DRY-RUN] Would apply {dto.Permissions.Count} permission(s) to paragraph {dto.ParagraphUniqueId}");
-                ctx.Created++;
+                ctx.Record(dto, Change.Created, createReason);
                 return;
             }
 
@@ -1947,18 +2003,19 @@ public class ContentDeserializer
                 Log($"WARNING: could not re-query inserted paragraph {dto.ParagraphUniqueId} — permissions not applied");
             }
 
-            ctx.Created++;
+            ctx.Record(dto, Change.Created, createReason);
             Log($"CREATED paragraph {dto.ParagraphUniqueId} on page {pageId}");
         }
         else
         {
+            var existingParagraphId = placement.Id;
             // Content ownership R1: an existing paragraph stamped onExisting: keep is not written
             // (row, column, sort, header, template, module settings, item fields, permissions)
             // and is left out of the link pass.
             if (ShouldKeep(dto.Ownership, $"paragraph {dto.ParagraphUniqueId} on page {pageId}"))
             {
                 _kept.ParagraphIds.Add(existingParagraphId);
-                ctx.Skipped++;
+                ctx.Record(dto, Change.Preserved, "onExisting: keep");
                 Log($"{(_isDryRun ? "[DRY-RUN] " : "")}KEPT paragraph {dto.ParagraphUniqueId} (ID={existingParagraphId}): onExisting: keep, the existing paragraph is left as it is");
                 return;
             }
@@ -1977,12 +2034,11 @@ public class ContentDeserializer
             {
                 var existingParagraphs = Services.Paragraphs.GetParagraphsByPageId(pageId);
                 var existing = existingParagraphs.FirstOrDefault(p => p.ID == existingParagraphId);
-                if (existing != null)
-                {
-                    var paragraphLists = ApplyItemLists(existing.ItemType, existing.ItemId, ItemListIdentity.ParagraphOwner(dto.ParagraphUniqueId),
-                        ParagraphLabel(dto), dto.ItemLists, dto.ItemListOptions, ItemListLifecycle.Overwrite);
-                    LogDryRunParagraphUpdate(dto, existing, ctx, paragraphLists);
-                }
+                if (existing == null)
+                    throw new InvalidOperationException($"Could not load existing paragraph with ID {existingParagraphId} for preview.");
+                var paragraphLists = ApplyItemLists(existing.ItemType, existing.ItemId, ItemListIdentity.ParagraphOwner(dto.ParagraphUniqueId),
+                    ParagraphLabel(dto), dto.ItemLists, dto.ItemListOptions, ItemListLifecycle.Overwrite);
+                LogDryRunParagraphUpdate(dto, existing, ctx, paragraphLists);
                 return;
             }
 
@@ -2032,7 +2088,7 @@ public class ContentDeserializer
             if (StrategyFor(dto.Ownership) != ConflictStrategy.DestinationWins)
                 _permissionMapper.ApplyPermissions(existingParagraphId, "Paragraph", dto.Permissions);
             _kept.WrittenParagraphIds.Add(existingParagraphId);
-            ctx.Updated++;
+            ctx.Record(dto, Change.Updated);
             Log($"UPDATED paragraph {dto.ParagraphUniqueId} (ID={existingParagraphId})");
         }
     }
@@ -2057,16 +2113,22 @@ public class ContentDeserializer
                 $"Could not load existing grid row with ID {existingGridRowId} for merge.");
 
         int left = 0;
-        int filled = MergeGridRowScalars(existingRow, dto, ref left);
+        int filled = MergeGridRowScalars(existingRow, dto, ref left, !_isDryRun, out var itemType);
+        var createsItem = !string.IsNullOrEmpty(dto.ItemType) && string.IsNullOrEmpty(existingRow.ItemId)
+            && string.Equals(itemType, dto.ItemType, StringComparison.OrdinalIgnoreCase);
 
         if (_isDryRun)
         {
-            var rowFieldFills = ItemFieldWouldFills(existingRow.ItemType, existingRow.ItemId, dto.Fields,
+            var rowFieldFills = ItemFieldWouldFills(itemType, existingRow.ItemId, dto.Fields,
                 ExclusionMerger.ForItemType(ctx.ExcludeFields, ctx.ExcludeFieldsByItemType, dto.ItemType));
             Log($"[DRY-RUN] Merge-fill: grid row {dto.Id} (ID={existingGridRowId}) - {filled} scalar(s) would be filled, " +
                 $"{left} left; sort and position kept, item fields filled only where empty");
             foreach (var line in rowFieldFills) Log(line);
-            if (filled == 0 && rowFieldFills.Count == 0) ctx.Skipped++; else ctx.Updated++;
+            if (createsItem) Log($"  would create grid row item {itemType}");
+            if (filled == 0 && rowFieldFills.Count == 0 && !createsItem)
+                ctx.Record(dto, Change.Preserved, "No changes");
+            else
+                ctx.Record(dto, Change.Updated);
             return existingGridRowId;
         }
 
@@ -2079,8 +2141,7 @@ public class ContentDeserializer
         {
             filled += MergeItemFields(existingRow.ItemType, existingRow.ItemId, dto.Fields, rowExclude, ref left);
         }
-        else if (!string.IsNullOrEmpty(dto.ItemType) && string.IsNullOrEmpty(existingRow.ItemId)
-                 && string.Equals(existingRow.ItemType, dto.ItemType, StringComparison.OrdinalIgnoreCase))
+        else if (createsItem && !string.IsNullOrEmpty(dto.ItemType))
         {
             // A row with no item at all: every item field is empty, so the fill writes them all.
             try
@@ -2100,8 +2161,8 @@ public class ContentDeserializer
         }
 
         // Permissions NOT applied on Merge UPDATE (grid row, R2 merge path).
-        if (filled == 0) ctx.Skipped++;
-        else ctx.Updated++;
+        if (filled == 0) ctx.Record(dto, Change.Preserved, "No changes");
+        else ctx.Record(dto, Change.Updated);
         Log($"Merge-fill: grid row {dto.Id} (ID={existingGridRowId}) - {filled} filled, {left} left");
         return existingGridRowId;
     }
@@ -2111,7 +2172,8 @@ public class ContentDeserializer
     /// where the target is empty (null, empty string, or an unset nullable number) and the DTO
     /// carries a value. Sort is never written. Returns the filled count.
     /// </summary>
-    internal static int MergeGridRowScalars(GridRow row, SerializedGridRow dto, ref int left)
+    internal static int MergeGridRowScalars(GridRow row, SerializedGridRow dto, ref int left,
+        bool write, out string? itemType)
     {
         var fields = new MergeableGridRowFields
         {
@@ -2122,7 +2184,9 @@ public class ContentDeserializer
             VerticalAlignment = row.VerticalAlignment.ToString()
         };
         var filled = fields.Fill(dto, ref left);
-        if (filled == 0) return 0;
+        itemType = fields.ItemType;
+        // The host can return cached objects. A preview must leave them untouched.
+        if (!write || filled == 0) return filled;
 
         if (!string.IsNullOrEmpty(fields.DefinitionId)) row.DefinitionId = fields.DefinitionId;
         if (!string.IsNullOrEmpty(fields.ItemType)) row.ItemType = fields.ItemType;
@@ -2164,7 +2228,7 @@ public class ContentDeserializer
         // elements it fills into existing settings are link-resolved on their own, because they
         // come from YAML and carry source ids.
         var hadModuleSettings = !string.IsNullOrWhiteSpace(existing.ModuleSettings);
-        int filled = MergeParagraphScalars(existing, dto, ref left, out var filledSettingPaths);
+        int filled = MergeParagraphScalars(existing, dto, ref left, out var filledSettingPaths, !_isDryRun, out var itemType);
         if (hadModuleSettings)
             _mergeLinkScope.RecordModuleSettingsFill(existingParagraphId, filledSettingPaths);
 
@@ -2172,15 +2236,18 @@ public class ContentDeserializer
         {
             Log($"[DRY-RUN] Merge-fill: paragraph {dto.ParagraphUniqueId} (ID={existingParagraphId}) - {filled} scalar(s) would be filled, " +
                 $"{left} left; row, column and sort kept, item fields filled only where empty");
-            var listFill = ApplyItemLists(existing.ItemType, existing.ItemId, ItemListIdentity.ParagraphOwner(dto.ParagraphUniqueId),
+            var listFill = ApplyItemLists(itemType, existing.ItemId, ItemListIdentity.ParagraphOwner(dto.ParagraphUniqueId),
                 ParagraphLabel(dto), dto.ItemLists, dto.ItemListOptions, ItemListLifecycle.Fill);
             foreach (var line in listFill.DryRunLines)
                 Log($"  would {line}");
-            var fieldFills = ItemFieldWouldFills(existing.ItemType, existing.ItemId,
+            var fieldFills = ItemFieldWouldFills(itemType, existing.ItemId,
                 ItemListWriter.FieldsWithoutLists(dto.Fields, dto.ItemLists),
                 ExclusionMerger.ForItemType(ctx.ExcludeFields, ctx.ExcludeFieldsByItemType, dto.ItemType));
             foreach (var line in fieldFills) Log(line);
-            if (filled == 0 && listFill.Changes == 0 && fieldFills.Count == 0) ctx.Skipped++; else ctx.Updated++;
+            if (filled == 0 && listFill.Changes == 0 && fieldFills.Count == 0)
+                ctx.Record(dto, Change.Preserved, "No changes");
+            else
+                ctx.Record(dto, Change.Updated);
             return;
         }
 
@@ -2197,8 +2264,8 @@ public class ContentDeserializer
             ParagraphLabel(dto), dto.ItemLists, dto.ItemListOptions, ItemListLifecycle.Fill).Changes;
 
         // Permissions NOT applied on Merge UPDATE (paragraph, R2 merge path).
-        if (filled == 0) ctx.Skipped++;
-        else ctx.Updated++;
+        if (filled == 0) ctx.Record(dto, Change.Preserved, "No changes");
+        else ctx.Record(dto, Change.Updated);
         Log($"Merge-fill: paragraph {dto.ParagraphUniqueId} (ID={existingParagraphId}) - {filled} filled, {left} left");
     }
 
@@ -2210,7 +2277,7 @@ public class ContentDeserializer
     /// <paramref name="filledSettingPaths"/> names what was filled into existing module settings.
     /// </summary>
     internal static int MergeParagraphScalars(Paragraph paragraph, SerializedParagraph dto, ref int left,
-        out IReadOnlyList<XmlFillPath> filledSettingPaths)
+        out IReadOnlyList<XmlFillPath> filledSettingPaths, bool write, out string? itemType)
     {
         var fields = new MergeableParagraphFields
         {
@@ -2220,7 +2287,8 @@ public class ContentDeserializer
         };
         var filled = fields.Fill(dto, ref left);
         filledSettingPaths = fields.FilledSettingPaths;
-        if (filled == 0) return 0;
+        itemType = fields.ItemType;
+        if (!write || filled == 0) return filled;
 
         paragraph.Header = fields.Header ?? string.Empty;
         paragraph.Template = fields.Template ?? string.Empty;
@@ -2875,8 +2943,8 @@ public class ContentDeserializer
         Log($"[DRY-RUN] Merge-fill: page {dto.PageUniqueId} (ID={existing.ID}) - {diffs.Count} would-fills");
         foreach (var d in diffs) Log(d);
 
-        if (diffs.Count == 0 && listChanges == 0) ctx.Skipped++;
-        else ctx.Updated++;
+        if (diffs.Count == 0 && listChanges == 0) ctx.Record(dto, Change.Preserved, "No changes");
+        else ctx.Record(dto, Change.Updated);
     }
 
     // -------------------------------------------------------------------------
@@ -3395,7 +3463,7 @@ public class ContentDeserializer
         if (existing == null)
         {
             Log($"[DRY-RUN] UPDATE page {dto.PageUniqueId} (could not load existing for diff)");
-            ctx.Updated++;
+            ctx.Record(dto, Change.Updated);
             return;
         }
 
@@ -3446,12 +3514,12 @@ public class ContentDeserializer
         if (diffs.Count == 0)
         {
             Log($"[DRY-RUN] SKIP {dto.PageUniqueId} (unchanged)");
-            ctx.Skipped++;
+            ctx.Record(dto, Change.Preserved, "No changes");
         }
         else
         {
             Log($"[DRY-RUN] UPDATE {dto.PageUniqueId}:\n  " + string.Join("\n  ", diffs));
-            ctx.Updated++;
+            ctx.Record(dto, Change.Updated);
         }
     }
 
@@ -3501,12 +3569,12 @@ public class ContentDeserializer
         if (diffs.Count == 0)
         {
             Log($"[DRY-RUN] SKIP {dto.ParagraphUniqueId} (unchanged)");
-            ctx.Skipped++;
+            ctx.Record(dto, Change.Preserved, "No changes");
         }
         else
         {
             Log($"[DRY-RUN] UPDATE {dto.ParagraphUniqueId}:\n  " + string.Join("\n  ", diffs));
-            ctx.Updated++;
+            ctx.Record(dto, Change.Updated);
         }
     }
 }

@@ -396,6 +396,7 @@ public class DeserializeCommand : CommandBase
             TotalUpdated = outcomes.Sum(o => o.Counts.Updated),
             TotalSkipped = outcomes.Sum(o => o.Counts.Skipped),
             TotalFailed = outcomes.Sum(o => o.Counts.Failed),
+            TotalDeleted = outcomes.Sum(o => o.Counts.Deleted),
             Entries = outcomes.Select(o => new DeserializeEntryModel
             {
                 EntryId = o.EntryId,
@@ -405,6 +406,8 @@ public class DeserializeCommand : CommandBase
                 Updated = o.Counts.Updated,
                 Skipped = o.Counts.Skipped,
                 Failed = o.Counts.Failed,
+                Deleted = o.Counts.Deleted,
+                Records = o.Records,
                 ItemLists = o.ItemLists.IsZero ? null : o.ItemLists,
                 Errors = o.Errors.ToList()
             }).ToList(),

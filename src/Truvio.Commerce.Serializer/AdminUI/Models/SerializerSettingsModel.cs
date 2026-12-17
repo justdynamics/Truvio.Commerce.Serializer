@@ -36,8 +36,14 @@ public sealed class SerializerSettingsModel : DataViewModelBase
     [ConfigurableProperty("Embedded XML excludes", explanation: "Per-type XML elements (module settings, provider parameters) excluded from sync — they stay local to each environment. Manage via the Embedded XML Excludes sub-node. Content pages carrying these types show as partially managed in the content tree.")]
     public string XmlExcludesSummary { get; set; } = string.Empty;
 
-    [ConfigurableProperty("About Predicates", explanation: "Predicates define which content trees and SQL tables to synchronize, each in Replace or Merge mode. Use the Predicates sub-node to add, edit, or remove predicates. Only content matching at least one predicate is serialized or deserialized. Terminology: see docs/glossary.md in the project repository.")]
+    [ConfigurableProperty("About Predicates", explanation: "Predicates control exports and limit explicit scopes. A full import uses the selected mode and its manifest. Check the package and preview the merge before applying it.")]
     public string PredicatesSummary { get; set; } = string.Empty;
+
+    public string PartnerReleaseGuide =>
+        "1. Export a development page. Review all changed and new YML in Git.\n" +
+        "2. Select one paragraph in PreparePackage. Updates and deletions require a reviewed baseline.\n" +
+        "3. Unzip on staging and choose Preview deserialize (Merge). Stop on editor conflicts.\n" +
+        "4. Verify staging. Preview the same ZIP on production before approval.";
 
     [ConfigurableProperty("Sync history", explanation: "Most recent replace and merge received by this environment, read from the run logs. Dry-run previews are not counted.")]
     public string LastRunsSummary { get; set; } = string.Empty;

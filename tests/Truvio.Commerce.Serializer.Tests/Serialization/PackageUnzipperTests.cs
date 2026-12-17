@@ -93,7 +93,12 @@ public class PackageUnzipperTests : IDisposable
         new FileSystemStore().WriteTree(DocumentHeader.Stamp(ContentTreeBuilder.BuildSampleTree(), SerializerMode.Merge), contentDir);
         new FlatFileStore().WriteRow(sourceRoot, "EcomCountries", "DK",
             new Dictionary<string, object?> { ["CountryCode"] = "DK", ["CountryName"] = "Denmark" }, mode: SerializerMode.Merge);
-        new ManifestWriter().Write(sourceRoot, "merge", new[] { ContentProvider.BuildContentEntryForArea(3, sourceRoot) });
+        var content = ContentProvider.BuildContentEntryForArea(3, sourceRoot);
+        new ManifestWriter().Write(sourceRoot, "merge", new ManifestEntry[]
+        {
+            content with { Files = content.Files.Where(f => f.StartsWith("_content/")).ToList() },
+            new SqlTableEntry { EntryId = "sql/EcomCountries", Table = "EcomCountries", Files = ["_sql/EcomCountries/DK.yml"] }
+        });
         var zip = Path.Combine(_work, "merge.zip");
         ZipFile.CreateFromDirectory(sourceRoot, zip);
 
@@ -121,17 +126,20 @@ public class PackageUnzipperTests : IDisposable
     [Fact]
     public void DirectoryEntries_AreNotCounted()
     {
+        var sourceRoot = Path.Combine(_work, "source");
+        var entry = ContentProvider.BuildContentEntryForArea(7, sourceRoot) with { Files = ["_content/A/area.yml"] };
+        new ManifestWriter().Write(sourceRoot, "replace", new[] { entry });
         var zip = MakeZip(a =>
         {
             a.CreateEntry("_content/");
-            AddEntry(a, "replace-manifest.json", "{}");
-            AddEntry(a, "_content/page.yml", "x");
+            AddEntry(a, "replace-manifest.json", File.ReadAllText(Path.Combine(sourceRoot, "replace-manifest.json")));
+            AddEntry(a, "_content/A/area.yml", "x");
         });
 
         var result = PackageUnzipper.Unzip(zip, _replaceRoot, _serializerDir, SerializerMode.Replace);
 
         Assert.Equal(2, result.FileCount);
-        Assert.True(File.Exists(Path.Combine(_replaceRoot, "_content", "page.yml")));
+        Assert.True(File.Exists(Path.Combine(_replaceRoot, "_content", "A", "area.yml")));
     }
 
     // -------------------------------------------------------------------------

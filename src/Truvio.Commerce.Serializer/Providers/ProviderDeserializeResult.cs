@@ -12,9 +12,8 @@ public record ProviderDeserializeResult
     public int Failed { get; init; }
 
     /// <summary>
-    /// Rows the run deleted from the target. Non-zero only for the opted-in
-    /// <c>replaceStrategy: truncate</c> path — every other path upserts, and Merge never
-    /// deletes. A delivery gate asserts <c>deleted == 0</c> on a Merge run.
+    /// Rows deleted by opted-in SQL truncate or by an explicit, reviewed paragraph deletion.
+    /// Ordinary merge never deletes.
     /// </summary>
     public int Deleted { get; init; }
 
@@ -22,6 +21,7 @@ public record ProviderDeserializeResult
 
     /// <summary>Content ownership R7: item list counts of a Content entry (zero for every other provider).</summary>
     public Serialization.ItemListCounts ItemLists { get; init; } = Serialization.ItemListCounts.Zero;
+    public IReadOnlyList<Serialization.ContentRecord> Records { get; init; } = Array.Empty<Serialization.ContentRecord>();
     public IReadOnlyList<string> Errors { get; init; } = Array.Empty<string>();
 
     /// <summary>

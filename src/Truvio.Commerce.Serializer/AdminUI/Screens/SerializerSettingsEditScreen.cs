@@ -25,6 +25,17 @@ public sealed class SerializerSettingsEditScreen : EditScreenBase<SerializerSett
                 EditorFor(m => m.ShowReplaceIndicators),
                 EditorFor(m => m.ShowMergeIndicators)
             ]),
+            new("Partner releases",
+            [
+                new Dynamicweb.CoreUI.Editors.Inputs.Textarea
+                {
+                    Label = "One feature at a time",
+                    Explanation = "Open Release review under Serialize to compare a feature. Match PreparePackage and Serializer versions. Optional Dynamo skill: serializer-release-review.",
+                    Value = Model?.PartnerReleaseGuide,
+                    Readonly = true,
+                    Rows = 12
+                }
+            ]),
             new("Information",
             [
                 EditorFor(m => m.ConfigFilePath),

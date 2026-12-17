@@ -328,7 +328,7 @@ public class ItemListWiringTests
         Assert.Contains("LogDryRunPageUpdate(dto, existingPage, ctx, pageLists);", write);
         Assert.Contains("LogMergeFillDryRun(dto, existingPage, mergeExclude, ctx, pageListFill);", write);
         Assert.True(log.IndexOf("AddListDiffs(diffs, lists);", StringComparison.Ordinal) < log.IndexOf("if (diffs.Count == 0)", StringComparison.Ordinal));
-        Assert.Contains("if (diffs.Count == 0 && listChanges == 0) ctx.Skipped++;", Method(Deserializer, "private void LogMergeFillDryRun("));
+        Assert.Contains("if (diffs.Count == 0 && listChanges == 0) ctx.Record(dto, Change.Preserved, \"No changes\");", Method(Deserializer, "private void LogMergeFillDryRun("));
     }
 
     [Fact]
@@ -336,7 +336,7 @@ public class ItemListWiringTests
     {
         var merge = Method(Deserializer, "private void MergeParagraph(");
 
-        Assert.Contains("if (filled == 0 && listFill.Changes == 0 && fieldFills.Count == 0) ctx.Skipped++; else ctx.Updated++;", merge);
+        Assert.Matches(@"if \(filled == 0 && listFill.Changes == 0 && fieldFills.Count == 0\)\s+ctx.Record\(dto, Change.Preserved, ""No changes""\);\s+else\s+ctx.Record\(dto, Change.Updated\);", merge);
     }
 
     [Fact]
