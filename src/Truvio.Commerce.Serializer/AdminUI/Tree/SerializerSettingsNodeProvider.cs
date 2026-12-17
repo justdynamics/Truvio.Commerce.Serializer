@@ -19,6 +19,7 @@ public sealed class SerializerSettingsNodeProvider : NavigationNodeProvider<Syst
     // database-administration tool.
     public const string DeveloperRootId = "Settings_Developer";
     public const string SerializeNodeId = "Serializer_Settings";
+    public const string ReleaseReviewNodeId = "Serializer_ReleaseReview";
 
     // Single flat tree under Serialize — Predicates, Item Types, Embedded XML, Log Viewer.
     // No Replace/Merge group split: each predicate carries its own Mode and exclusion dicts are
@@ -58,6 +59,16 @@ public sealed class SerializerSettingsNodeProvider : NavigationNodeProvider<Syst
         }
         else if (parentNodePath.Last == SerializeNodeId)
         {
+            yield return new NavigationNode
+            {
+                Id = ReleaseReviewNodeId,
+                Name = "Release review",
+                Icon = Icon.Exchange,
+                Sort = 5,
+                NodeAction = NavigateScreenAction.To<SerializerReleaseReviewScreen>()
+                    .With(new SerializerReleaseReviewQuery())
+            };
+
             yield return new NavigationNode
             {
                 Id = PredicatesNodeId,

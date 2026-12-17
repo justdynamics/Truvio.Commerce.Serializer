@@ -8,9 +8,67 @@ Use the partner's own development site, Git repository and CI runner. The exampl
 2. Go to **Settings → Developer → Serialize**. In **Serialize Settings**, read **Partner releases → One feature at a time**. On a new site, complete **Get started** before using the sync actions. Review export predicates and field exclusions with the site owner. A full import reads the chosen mode's manifest. Export filters alone cannot restrict what a package deploys.
 3. For a manual check, unpack the prepared ZIP in merge mode on staging, then choose **Preview deserialize (Merge)**. Coordinate access with the pipeline because both use the site's merge folder. Keep approval and writes in the pipeline.
 
-The app package also includes the optional [serializer-release-review skill](../src/Truvio.Commerce.Serializer/Skills/serializer-release-review.md) under `Files/Dynamo/Skills/Truvio.Serializer/`. On compatible sites, check **Settings → Developer → Dynamo → Skills** and follow [Dynamicweb's skill documentation](https://doc.dynamicweb.dev/AI/mcp/skills.html) to enable it. Give local copies a separate name so app updates can replace the supplied copy.
+The app package also includes the optional [serializer-release-review skill](../src/Truvio.Commerce.Serializer/Skills/serializer-release-review.md) under `Files/Dynamo/Skills/Truvio.Serializer/`. On compatible sites, check **Settings → AI → Dynamo → Skills** and follow [Dynamicweb's skill documentation](https://doc.dynamicweb.dev/AI/mcp/skills.html) to enable it. Give local copies a separate name so app updates can replace the supplied copy.
 
 Give Dynamo a sanitized Git diff, expected operation and target preview. Try asking *“Which paragraph will change on staging? What stays untouched? Flag missing dependencies and editor conflicts before I approve.”* The skill guides review only. Supply no credentials. The partner controls Git access, approvals and execution.
+
+## Review a feature in the admin UI
+
+Open **Settings → Developer → Serialize → Release review** as an administrator. The screen has three tabs.
+
+1. In **Changes**, choose a source. Use the search and filter controls to find the feature. Open a paragraph to compare its heading, item title and text. Switch to **Markup** to inspect style or link changes. Tick just the paragraphs that belong to the release.
+2. In **Dependencies**, open **Required by** to see which changes need a row, page, area or template inventory. Each shared file appears once in this list. A group of selected creates is packaged together. Each update or deletion requires a separate reviewed artifact.
+3. In **Deployment comparison**, inspect staging and production independently. Expand **Compare fields** to see the target and proposed values. **Keep** means the target is expected to retain its copy. Confirm that matches the intended feature, including any prior receipt. Unknown targets and conflicts block download. Resolve them before preparing the selection. Confirm any intended deletion explicitly.
+
+**Download selection** writes a versioned JSON plan with operation, paragraph GUID, relative YML path, area number and SHA-256 digests of both source trees. The browser keeps the selection only while this screen is open. Changing the source clears the selection. The screen performs no Git, Azure or site writes.
+
+### Configure a private source
+
+An operator provisions one to four subdirectories under `SerializerReviews` **next to** the application's `wwwroot`. Keep all exports outside HTTP-accessible folders. Restrict the directory to the operator and the site account. Supply matching scopes for baseline, candidate and targets. A partial scope can make a paragraph appear deleted. Use a consistent page tree and review the scope before selecting any removal.
+
+```text
+Application/
+  wwwroot/
+  SerializerReviews/
+    01-quick-order/
+      review.json
+      baseline/_content/
+      candidate/_content/
+      staging/_content/
+      production/_content/
+```
+
+Each `_content` is a complete scoped export with the area folder and `templates.manifest.yml`. A page download can be unpacked into `_content`. Keep `export.log` outside it. Publish immutable snapshots and pin the exact Git revisions externally. The file names shown in the screen are relative to these roots. Refresh target exports after editorial changes. The following profile uses saved exports.
+
+```json
+{
+  "name": "Quick Order",
+  "description": "Reviewed Git change with staging and production snapshots from 17 December.",
+  "areaId": 1
+}
+```
+
+- Add `"livePageId": 79` to review an actual dev page, adjusting the ID for your site. The screen generates a private, temporary PageOnly export on opening. This mode also checks page read and package download permissions. Supply the corresponding page export to the runner as the candidate. There is no need for a stored candidate directory on the site in this mode.
+- Add `"example": true` to identify a rehearsal. Never point a rehearsal at a publishing pipeline. Treat selections as untrusted requests for review.
+- Use a small scope. Reviews support up to 100 changed paragraphs per profile, 20,000 files and 256 MiB per snapshot, 16 MiB per file and 4 MiB of combined review JSON. A missing target snapshot gives an unknown result. Only administrators can read these review profiles.
+- The comparison is an estimate based on exported content. It cannot establish installed files, current target state, approval settings, all references or a previous write receipt. Use the live preview, check actual stored values and verify the storefront.
+
+### Prepare a downloaded selection
+
+Publish the [CLI](../tools/PreparePackage/README.md) to a trusted local directory and run the wrapper from the Serializer checkout in PowerShell 7.4 or later. Keep the Git checkout bytes identical to the snapshots, including line endings. The digest covers every file in `_content`, including unchanged dependencies. A mismatch requires a fresh review.
+
+```powershell
+dotnet publish ./tools/PreparePackage -c Release -o ./out/review-cli
+$plan = ./examples/partner/New-ReviewPackages.ps1 `
+    -Cli ./out/review-cli/PreparePackage.dll `
+    -Selection ./release-selection.json `
+    -Baseline ../review/baseline `
+    -Candidate ../review/candidate `
+    -Out ../review/prepared | ConvertFrom-Json
+$plan.packages | Select-Object operation, archive, sha256
+```
+
+Use a fresh output directory each time. The wrapper verifies the source trees before and after preparation, compares the selected IDs with the YML and verifies the package outputs. The pipeline must independently check its source revisions, target, allowed changes and final hashes. A plan carries no approval or credentials. Test the wrapper with `./examples/partner/Test-ReviewPackages.ps1`.
 
 ## Build one feature
 

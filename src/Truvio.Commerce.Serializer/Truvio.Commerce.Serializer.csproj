@@ -40,6 +40,7 @@
          vendor filename separate from any customer-authored variant. -->
     <None Update="Skills\serializer-release-review.md" Pack="true"
           PackagePath="Files\Dynamo\Skills\Truvio.Serializer\serializer-release-review.md" />
+    <EmbeddedResource Include="AdminUI\ReleaseReview\Review.html" LogicalName="Serializer.Review.html" />
     <!-- Ship the Swift starter into the host's Files/System/Serializer/ on app-store install.
          DW10's NuGetAddinProvider extracts ONLY the package's top-level Files\ folder into the
          live archive (archive.GetFiles("Files") -> SystemInformation.MapPath("/Files"), leading

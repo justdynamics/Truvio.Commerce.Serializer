@@ -51,27 +51,7 @@ public static class PackageBuilder
 
         try
         {
-            var tempConfig = new SerializerConfiguration
-            {
-                OutputDirectory = tempDir,
-                Predicates = new List<ProviderPredicateDefinition>
-                {
-                    new()
-                    {
-                        Name = "ad-hoc-serialize",
-                        Mode = SerializerMode.Replace,
-                        ProviderType = "Content",
-                        Path = contentPath,
-                        AreaId = areaId,
-                        Excludes = new List<string>()
-                    }
-                }
-            };
-
-            var serializer = new ContentSerializer(tempConfig, lenientLinkSweep: true);
-            serializer.Serialize();
-
-            ApplyScope(tempDir, pageId, scope);
+            ExportContent(tempDir, contentPath, pageId, areaId, scope);
 
             if (includeAssets && !string.IsNullOrEmpty(filesRoot))
                 BundleReferencedAssets(tempDir, filesRoot);
@@ -147,6 +127,29 @@ public static class PackageBuilder
 
         throw new InvalidOperationException(
             $"Unknown scope '{scope}'. Expected {ScopePageAndSubpages}, {ScopePageOnly} or {ScopeSubpagesOnly}.");
+    }
+
+    // A review can use the same scoped export without publishing a ZIP in Download.
+    internal static void ExportContent(string destination, string contentPath, int pageId, int areaId, string scope)
+    {
+        var config = new SerializerConfiguration
+        {
+            OutputDirectory = destination,
+            Predicates = new List<ProviderPredicateDefinition>
+            {
+                new()
+                {
+                    Name = "ad-hoc-serialize",
+                    Mode = SerializerMode.Replace,
+                    ProviderType = "Content",
+                    Path = contentPath,
+                    AreaId = areaId,
+                    Excludes = new List<string>()
+                }
+            }
+        };
+        new ContentSerializer(config, lenientLinkSweep: true).Serialize();
+        ApplyScope(destination, pageId, scope);
     }
 
     private static string? FindPageDirBySourceId(string root, int pageId)
