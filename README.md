@@ -2,7 +2,17 @@
 
 **Git-versioned content and data sync for Truvio Commerce 10.**
 
-**Experimental branch** · [Prepare and preview one feature from a partner repository](docs/partner-releases.md). This branch adds a local packaging tool, exact inventory checks and per-record merge results. Prepared packages require a matching receiver. No published release is implied.
+**Experimental partner releases** · [Release a selected paragraph from Git](docs/partner-releases.md)
+with the partner's own pipeline. Start in **Serialize Settings → Partner releases**.
+The optional Dynamo skill helps review a sanitized preview. Use a matching
+[PreparePackage](tools/PreparePackage/README.md) build and Serializer on each target.
+
+The default merge adds selected paragraphs and keeps existing content. A reviewed
+update or deletion targets one `Swift-v2_Text` paragraph and requires its previous
+Git version. The [pipeline example](examples/partner/Invoke-ReviewedMerge.ps1)
+checks the approved ZIP, operation and identities on each target. Use its **merge**
+workflow for these packages. The baseline **replace** example below is a separate
+workflow. These features are on the experimental branch only.
 
 > Truvio Commerce is the platform formerly known as Dynamicweb. The platform's
 > NuGet packages, API namespaces, and host binaries still carry the `Dynamicweb`

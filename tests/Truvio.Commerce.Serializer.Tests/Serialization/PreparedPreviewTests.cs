@@ -48,8 +48,65 @@ public class PreparedPreviewTests
     {
         PageGuidCache = new() { [_page.PageUniqueId] = 10 },
         LoadGridRows = id => row ? new() { [_row.Id] = 11 } : new(),
-        LoadParagraphs = id => paragraph ? new() { [_paragraph.ParagraphUniqueId] = 12 } : new()
+        LoadParagraphs = id => paragraph ? new() { [_paragraph.ParagraphUniqueId] = (12, 11, 1) } : new()
     };
+
+    [Theory]
+    [InlineData(true, "Swift-v2_Row", 11, 1, true)]
+    [InlineData(true, "Swift-v2_Row", 11, 2, false)]
+    [InlineData(true, "Swift-v2_Row", 20, 1, false)]
+    [InlineData(true, "CustomRow", 11, 1, false)]
+    [InlineData(false, "Swift-v2_Row", 11, 1, false)]
+    public void OnlyPreparedSwiftCreatesInTheSameTargetColumnCarryAVisibilityWarning(
+        bool prepared, string type, int row, int column, bool warn)
+    {
+        _page.GridRows[0] = _row with { ItemType = type };
+        var ctx = new ContentDeserializer.WriteContext
+        {
+            PageGuidCache = new() { [_page.PageUniqueId] = 10 },
+            LoadGridRows = _ => new() { [_row.Id] = 11 },
+            LoadParagraphs = _ => new() { [Guid.NewGuid()] = (12, row, column) }
+        };
+        new ContentDeserializer(Entry with { IsPrepared = prepared }, ".", isDryRun: true)
+            .DeserializePageSafe(_page, ctx);
+
+        var result = ctx.Result();
+        Assert.Empty(result.Errors);
+        var created = Assert.Single(result.Records, r => r.Action == "Created");
+        Assert.Equal(_paragraph.ParagraphUniqueId, created.Id);
+        if (warn) Assert.StartsWith("Swift may render only one paragraph in this column.", created.Reason);
+        else Assert.Null(created.Reason);
+    }
+
+    [Fact]
+    public void TwoNewParagraphsInOneNewSwiftColumnWarnWithoutChangingThePlan()
+    {
+        _page.GridRows[0] = _row with { ItemType = "Swift-v2_Row" };
+        _row.Columns[0].Paragraphs.Add(_paragraph with { ParagraphUniqueId = Guid.NewGuid(), SortOrder = 2 });
+        var ctx = ExistingPage(row: false, paragraph: false);
+        new ContentDeserializer(Entry, ".", isDryRun: true).DeserializePageSafe(_page, ctx);
+        var result = ctx.Result();
+        Assert.Empty(result.Errors);
+        Assert.Equal(3, result.Created);
+        Assert.All(result.Records.Where(r => r.Kind == "Paragraph"),
+            r => Assert.StartsWith("Swift may render only one paragraph in this column.", r.Reason));
+    }
+
+    [Fact]
+    public void ReplayingASwiftParagraphKeepsItsOriginalReasonInPreviewAndApply()
+    {
+        _page.GridRows[0] = _row with { ItemType = "Swift-v2_Row" };
+        foreach (bool preview in new[] { true, false })
+        {
+            var ctx = ExistingPage(row: true, paragraph: true);
+            new ContentDeserializer(Entry, ".", isDryRun: preview).DeserializePageSafe(_page, ctx);
+            var result = ctx.Result();
+            Assert.Empty(result.Errors);
+            Assert.Equal(3, result.Skipped);
+            Assert.Equal(new ContentRecord("Paragraph", _paragraph.ParagraphUniqueId, "Preserved", "onExisting: keep"),
+                result.Records.Last());
+        }
+    }
 
     [Fact]
     public void NewRowUnderExistingPage_IncludesItsParagraphInThePreview()

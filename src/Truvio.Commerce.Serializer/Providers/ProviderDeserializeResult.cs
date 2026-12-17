@@ -12,9 +12,8 @@ public record ProviderDeserializeResult
     public int Failed { get; init; }
 
     /// <summary>
-    /// Rows the run deleted from the target. Non-zero only for the opted-in
-    /// <c>replaceStrategy: truncate</c> path — every other path upserts, and Merge never
-    /// deletes. A delivery gate asserts <c>deleted == 0</c> on a Merge run.
+    /// Rows deleted by opted-in SQL truncate or by an explicit, reviewed paragraph deletion.
+    /// Ordinary merge never deletes.
     /// </summary>
     public int Deleted { get; init; }
 

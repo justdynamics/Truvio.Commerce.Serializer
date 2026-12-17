@@ -97,6 +97,8 @@ public static class ManifestFileValidation
 
         if (declared.Count > 0)
             throw Invalid($"Missing file '{declared.First()}'. Regenerate the package.");
+
+        manifest.ParagraphChange?.ReadTarget(manifest, modeRoot);
     }
 
     internal static bool SafePath(string path) =>

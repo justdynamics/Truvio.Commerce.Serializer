@@ -324,9 +324,9 @@ public class ContentDeserializer
         public Func<int, Dictionary<Guid, int>> LoadGridRows { get; init; } = id =>
             Services.Grids.GetGridRowsByPageId(id).Where(row => row.UniqueId != Guid.Empty)
                 .ToDictionary(row => row.UniqueId, row => row.ID);
-        public Func<int, Dictionary<Guid, int>> LoadParagraphs { get; init; } = id =>
+        public Func<int, Dictionary<Guid, (int Id, int Row, int Column)>> LoadParagraphs { get; init; } = id =>
             Services.Paragraphs.GetParagraphsByPageId(id).Where(p => p.UniqueId != Guid.Empty)
-                .ToDictionary(p => p.UniqueId, p => p.ID);
+                .ToDictionary(p => p.UniqueId, p => (p.ID, p.GridRowId, p.GridRowColumn));
 
         private readonly List<ContentRecord> _records = new();
         public void Record(SerializedPage page, Change action, string? reason = null) =>
@@ -1658,13 +1658,22 @@ public class ContentDeserializer
             if (resolvedGridRowId < 0 && !_isDryRun)
                 return;
 
-            var paragraphCache = pageId < 0 ? new Dictionary<Guid, int>() : ctx.LoadParagraphs(pageId);
+            var paragraphCache = pageId < 0 ? new() : ctx.LoadParagraphs(pageId);
 
             foreach (var column in dto.Columns)
             {
+                // Swift may display only the first paragraph. A preserved paragraph may
+                // have moved, so count its actual target placement, not its YAML slot.
+                string? createReason = null;
+                if (_entry.IsPrepared && dto.ItemType == "Swift-v2_Row" &&
+                    ((resolvedGridRowId > 0 && paragraphCache.Values.Any(p =>
+                        p.Row == resolvedGridRowId && p.Column == column.Id)) ||
+                     column.Paragraphs.Count(p => !paragraphCache.ContainsKey(p.ParagraphUniqueId)) > 1))
+                    createReason = "Swift may render only one paragraph in this column. Use an empty column or a new row, or review an explicit update to the visible paragraph.";
+
                 foreach (var para in column.Paragraphs)
                 {
-                    DeserializeParagraphSafe(para, pageId, resolvedGridRowId, column.Id, paragraphCache, ctx);
+                    DeserializeParagraphSafe(para, pageId, resolvedGridRowId, column.Id, paragraphCache, ctx, createReason);
                 }
             }
         }
@@ -1862,7 +1871,7 @@ public class ContentDeserializer
 
         Log($"Page-level paragraphs (GridRowId 0) for page {dto.PageUniqueId} (ID={pageId}): {dto.Paragraphs.Count}");
 
-        var paragraphCache = pageId < 0 ? new Dictionary<Guid, int>() : ctx.LoadParagraphs(pageId);
+        var paragraphCache = pageId < 0 ? new() : ctx.LoadParagraphs(pageId);
 
         foreach (var para in dto.Paragraphs)
         {
@@ -1875,12 +1884,13 @@ public class ContentDeserializer
         int pageId,
         int gridRowId,
         int columnId,
-        Dictionary<Guid, int> paragraphCache,
-        WriteContext ctx)
+        Dictionary<Guid, (int Id, int Row, int Column)> paragraphCache,
+        WriteContext ctx,
+        string? createReason = null)
     {
         try
         {
-            DeserializeParagraph(dto, pageId, gridRowId, columnId, paragraphCache, ctx);
+            DeserializeParagraph(dto, pageId, gridRowId, columnId, paragraphCache, ctx, createReason);
         }
         catch (Exception ex)
         {
@@ -1896,12 +1906,13 @@ public class ContentDeserializer
         int pageId,
         int gridRowId,
         int columnId,
-        Dictionary<Guid, int> paragraphCache,
-        WriteContext ctx)
+        Dictionary<Guid, (int Id, int Row, int Column)> paragraphCache,
+        WriteContext ctx,
+        string? createReason)
     {
         // Phase 37-05: inline validation removed — manifest pre-flight covers item types.
 
-        if (!paragraphCache.TryGetValue(dto.ParagraphUniqueId, out var existingParagraphId))
+        if (!paragraphCache.TryGetValue(dto.ParagraphUniqueId, out var placement))
         {
             // INSERT path
             if (_isDryRun)
@@ -1912,7 +1923,7 @@ public class ContentDeserializer
                 LogDryRunItemListCreate(dto.ItemLists);
                 if (dto.Permissions.Count > 0)
                     Log($"[DRY-RUN] Would apply {dto.Permissions.Count} permission(s) to paragraph {dto.ParagraphUniqueId}");
-                ctx.Record(dto, Change.Created);
+                ctx.Record(dto, Change.Created, createReason);
                 return;
             }
 
@@ -1992,11 +2003,12 @@ public class ContentDeserializer
                 Log($"WARNING: could not re-query inserted paragraph {dto.ParagraphUniqueId} — permissions not applied");
             }
 
-            ctx.Record(dto, Change.Created);
+            ctx.Record(dto, Change.Created, createReason);
             Log($"CREATED paragraph {dto.ParagraphUniqueId} on page {pageId}");
         }
         else
         {
+            var existingParagraphId = placement.Id;
             // Content ownership R1: an existing paragraph stamped onExisting: keep is not written
             // (row, column, sort, header, template, module settings, item fields, permissions)
             // and is left out of the link pass.

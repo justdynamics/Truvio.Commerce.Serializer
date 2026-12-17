@@ -347,6 +347,8 @@ public class SerializerOrchestrator
         {
             if (providerFilter != null)
                 throw new InvalidOperationException("A prepared package must run as reviewed, without a provider filter.");
+            if (manifest.ParagraphChange is { } change)
+                return PreparedParagraphReceiver.Execute(manifest, change, contentRoot, isDryRun, log);
             entries = entries.Select(e => e is ContentEntry c ? c with { IsPrepared = true } : e).ToList();
             foreach (var entry in entries.OfType<ContentEntry>())
                 ContentDeserializer.ValidatePreparedTarget(entry, Path.Combine(contentRoot, "_content"));
@@ -994,7 +996,9 @@ public record OrchestratorResult
                 var updated = manifestOutcomes.Sum(o => o.Counts.Updated);
                 var skipped = manifestOutcomes.Sum(o => o.Counts.Skipped);
                 var failed = manifestOutcomes.Sum(o => o.Counts.Failed);
-                parts.Add($"Deserialized: {created} created, {updated} updated, {skipped} skipped, {failed} failed across {manifestOutcomes.Count} entries");
+                var deleted = manifestOutcomes.Sum(o => o.Counts.Deleted);
+                var removed = deleted == 0 ? "" : $", {deleted} deleted";
+                parts.Add($"Deserialized: {created} created, {updated} updated{removed}, {skipped} skipped, {failed} failed across {manifestOutcomes.Count} entries");
             }
 
             if (Errors.Count > 0)

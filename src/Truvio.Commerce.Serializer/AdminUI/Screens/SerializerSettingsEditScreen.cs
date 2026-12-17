@@ -27,7 +27,14 @@ public sealed class SerializerSettingsEditScreen : EditScreenBase<SerializerSett
             ]),
             new("Partner releases",
             [
-                EditorFor(m => m.PartnerReleaseGuide)
+                new Dynamicweb.CoreUI.Editors.Inputs.Textarea
+                {
+                    Label = "One feature at a time",
+                    Explanation = "Experimental. Match PreparePackage and Serializer versions. Optional Dynamo skill: serializer-release-review.",
+                    Value = Model?.PartnerReleaseGuide,
+                    Readonly = true,
+                    Rows = 12
+                }
             ]),
             new("Information",
             [
@@ -40,11 +47,6 @@ public sealed class SerializerSettingsEditScreen : EditScreenBase<SerializerSett
             ])
         ]);
     }
-
-    protected override EditorBase? GetEditor(string property) =>
-        property == nameof(SerializerSettingsModel.PartnerReleaseGuide)
-            ? new Dynamicweb.CoreUI.Editors.Inputs.Textarea { Readonly = true, Rows = 6 }
-            : base.GetEditor(property);
 
     protected override IEnumerable<ActionGroup>? GetScreenActions()
     {

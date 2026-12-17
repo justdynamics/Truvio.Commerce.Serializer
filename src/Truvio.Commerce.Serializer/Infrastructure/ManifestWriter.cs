@@ -149,6 +149,9 @@ public class ManifestWriter
             // Dictionary deserialization otherwise silently keeps the last value.
             // Reject duplicate file hashes, files[] keys, or preparedFiles envelopes.
             RejectDuplicateKeys(doc.RootElement);
+            if (doc.RootElement.TryGetProperty("paragraphChange", out var change)
+                && change.ValueKind != JsonValueKind.Object)
+                throw new JsonException("Manifest paragraphChange must be an object.");
             if (doc.RootElement.TryGetProperty("preparedFiles", out var files)
                 && files.ValueKind != JsonValueKind.Object)
                 throw new JsonException("Manifest preparedFiles must be a hash map.");

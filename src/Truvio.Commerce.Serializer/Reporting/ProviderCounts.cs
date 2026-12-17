@@ -9,8 +9,8 @@ namespace Truvio.Commerce.Serializer.Reporting;
 /// </summary>
 /// <remarks>
 /// <c>Deleted</c> is optional so every existing four-argument construction keeps compiling
-/// and every existing JSON name keeps its meaning; it is non-zero only for the opted-in
-/// <c>replaceStrategy: truncate</c> path.
+/// and every existing JSON name keeps its meaning. It counts explicit reviewed paragraph
+/// deletions and rows removed by <c>replaceStrategy: truncate</c>.
 /// </remarks>
 public sealed record ProviderCounts(int Created, int Updated, int Skipped, int Failed, int Deleted = 0)
 {

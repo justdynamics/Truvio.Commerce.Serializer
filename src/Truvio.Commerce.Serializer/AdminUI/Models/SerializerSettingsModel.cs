@@ -39,12 +39,11 @@ public sealed class SerializerSettingsModel : DataViewModelBase
     [ConfigurableProperty("About Predicates", explanation: "Predicates control exports and limit explicit scopes. A full import uses the selected mode and its manifest. Check the package and preview the merge before applying it.")]
     public string PredicatesSummary { get; set; } = string.Empty;
 
-    [ConfigurableProperty("One feature at a time", explanation: "Experimental. Use matching versions of PreparePackage and Serializer on each target. The optional Dynamo skill is called serializer-release-review.")]
-    public string PartnerReleaseGuide { get; set; } =
-        "1. Export a development page and review the YML in Git. Include new files in the comparison.\n" +
-        "2. Select the paragraph. Run PreparePackage in your pipeline to include its row and page references.\n" +
-        "3. Unzip the prepared package on staging. Choose Preview deserialize (Merge) and check the affected records.\n" +
-        "4. Verify staging. Preview the same ZIP on production and follow your approval process.";
+    public string PartnerReleaseGuide =>
+        "1. Export a development page. Review all changed and new YML in Git.\n" +
+        "2. Select one paragraph in PreparePackage. Updates and deletions require a reviewed baseline.\n" +
+        "3. Unzip on staging and choose Preview deserialize (Merge). Stop on editor conflicts.\n" +
+        "4. Verify staging. Preview the same ZIP on production before approval.";
 
     [ConfigurableProperty("Sync history", explanation: "Most recent replace and merge received by this environment, read from the run logs. Dry-run previews are not counted.")]
     public string LastRunsSummary { get; set; } = string.Empty;

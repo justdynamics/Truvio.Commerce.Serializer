@@ -1,50 +1,77 @@
 # Release a selected paragraph from Git
 
-This experiment is for a partner who owns a Dynamicweb installation, a repository and a CI runner. Use any CI provider. The example uses a PowerShell runner, an existing secure upload mount and the site's Management API. There is no dependency on a portal, staging service, Distribution layer or demo edition.
+Use the partner's own development site, Git repository and CI runner. The example uses Azure Pipelines stages, PowerShell 7.4+ and the Dynamicweb Management API. Other runners can use the same commands. Commerce Cloud, Distribution, layers and editions are optional.
 
-## Start in the admin
+## Start in Dynamicweb
 
-In **Settings → Developer → Serialize**, open **Partner releases**. The read-only guide explains what to export and what to check. Review configured predicates and exclusions with the site owner. A full mode import reads its manifest. Export predicates alone cannot limit the files a reviewer sends.
+1. Install the experimental Serializer app on the sites. Pin the [PreparePackage CLI](../tools/PreparePackage/README.md) from the same revision on the build agent. The CLI ships separately. Older receivers cannot consume these packages.
+2. Go to **Settings → Developer → Serialize**. In **Serialize Settings**, read **Partner releases → One feature at a time**. On a new site, complete **Get started** before using the sync actions. Review export predicates and field exclusions with the site owner. A full import reads the chosen mode's manifest. Export filters alone cannot restrict what a package deploys.
+3. For a manual check, unpack the prepared ZIP in merge mode on staging, then choose **Preview deserialize (Merge)**. Coordinate access with the pipeline because both use the site's merge folder. Keep approval and writes in the pipeline.
 
-The experimental app package includes **serializer-release-review** under `Files/Dynamo/Skills/Truvio.Serializer/`. A compatible Dynamo installation lists custom skills in **Settings → Developer → Dynamo → Skills**. [Dynamicweb's skill documentation](https://doc.dynamicweb.dev/AI/mcp/skills.html) describes enabling skills and customizing them. Keep local customizations under a separate name. The app owns its supplied copy.
+The app package also includes the optional [serializer-release-review skill](../src/Truvio.Commerce.Serializer/Skills/serializer-release-review.md) under `Files/Dynamo/Skills/Truvio.Serializer/`. On compatible sites, check **Settings → Developer → Dynamo → Skills** and follow [Dynamicweb's skill documentation](https://doc.dynamicweb.dev/AI/mcp/skills.html) to enable it. Give local copies a separate name so app updates can replace the supplied copy.
 
-Try asking Dynamo *“Review this staging preview. Which records are new, which editor fields are protected, and what is missing before promotion?”* Provide a sanitized change list and the preview. The guide asks for missing evidence. It has no Git credentials, deployment tools or approval authority.
+Give Dynamo a sanitized Git diff, expected operation and target preview. Try asking *“Which paragraph will change on staging? What stays untouched? Flag missing dependencies and editor conflicts before I approve.”* The skill guides review only. Supply no credentials. The partner controls Git access, approvals and execution.
 
-## From a development edit to a reviewed ZIP
+## Build one feature
 
-1. Export a page with `PackageDownload` using `PageOnly` into private scratch storage. A source export may contain sensitive area settings, other edits and replace instructions. Keep only reviewed reference fields and content in Git. Never commit credentials, unrelated experiments or an unreviewed export.
-2. Compare against the last reviewed Git version. Check new files with `git status --short --untracked-files=all`. Review code changes separately. Commit the selected paragraph and row with the required references. Check out that commit in a clean workspace.
-3. Run [PreparePackage](../tools/PreparePackage/README.md) from a pinned tool build. One selection includes the paragraph, its required row and columns, page ancestors, area identity and a filtered template manifest. Staging a row alone does not opt in all its paragraphs. Missing context, unsupported dependencies and ambiguous paths fail preparation.
-4. Review the change list, ZIP contents and SHA-256 in the protected pipeline. Bind the digest and expected new record GUIDs to the target approval. A hash embedded inside the package cannot authenticate the package. Retain the ZIP as a build artifact and promote those exact bytes.
-5. Preview and verify each target independently. An existing target page or row may have different values from development. The **keep** policy preserves existing content. An unrelated target has to fail before the first provider writes.
+Export the development page with `PackageDownload` and `PageOnly` into private scratch storage. A source ZIP can contain replace instructions, sensitive area settings and unrelated edits. Keep only `areaId`, `name` and `sortOrder` in the area document. Review `git diff` and `git status --short --untracked-files=all` before staging individual records. Leave unrelated changes, such as an experimental homepage, out of the commit and selection.
 
-## Example deployment
+| Intent | Reviewed candidate in Git | PreparePackage flags | Approved PowerShell parameter |
+| --- | --- | --- | --- |
+| Add | Select new paragraphs. Include the row if needed. Existing records are kept. | Default, repeat `--select` for each paragraph | `-ExpectedCreates` with every new paragraph and row GUID |
+| Update | Edit only the paragraph heading (`header`), item `Title` or `Text` at the same path | `--operation update --baseline <reviewed root>` | `-ExpectedUpdate` with one paragraph GUID |
+| Delete | Remove only the chosen paragraph file. Keep its references and select its old path. | `--operation delete --baseline <reviewed root>` | `-ExpectedDelete` with one paragraph GUID |
 
-Use the [PowerShell example](../examples/partner/Invoke-ReviewedMerge.ps1) with PowerShell 7.4 or newer. The partner supplies the site, a secure token, a protected mount of the target's `Files/System/Serializer/Upload` and a durable journal directory. Grant the runner only the permissions it needs. Take an exclusive deployment lock for that target across upload, preview, write and independent verification. Use one stable site origin per target. The script's file lock covers callers sharing that journal directory only.
+Updates and deletions accept one `Swift-v2_Text` paragraph. Use two clean checkouts pinned to the previously reviewed commit and the proposed commit. Both content roots contain `_content/`. Include the `Title` and `Text` fields and leave any `Subtitle` unchanged. A missing file alone never authorizes deletion. The deletion package carries the original paragraph and an explicit instruction to remove it.
+
+For example, build an update from the two checkouts with the published CLI and a new output directory.
+
+```powershell
+$paragraph = '_content/Swift 2/Navigation/Secondary Navigation/Quick Order/grid-row-4/paragraph-c1-5.yml'
+dotnet ./tool/PreparePackage.dll --area-id 1 --select $paragraph `
+    --baseline ./reviewed/content --root ./candidate/content `
+    --operation update --out ./build/review
+if ($LASTEXITCODE -ne 0) { throw 'Package preparation failed.' }
+```
+
+Review the CLI output, `build/review/merge/` and `merge-manifest.json`. The manifest lists the exact file inventory and digests. For updates and deletions, `paragraphChange` binds the operation, path, page, optional row and paragraph identities to a `beforeSha256` fingerprint of the reviewed paragraph. Keep the whole ZIP's SHA-256, both Git revisions, operation and expected GUIDs in protected review records outside the artifact. Publish `build/review/merge.zip` once and promote the same bytes.
+
+## Check dependencies and limits
+
+- Preparation includes the selected paragraph, required row and columns, ancestor pages, area identity and filtered template inventory. Selecting a row alone fails. Sibling paragraphs stay out unless selected. Use a single area and separate packages for nested pages.
+- Check the column in the target preview. Swift can display only the first paragraph in a column even when the database stores both. For a prepared create, a shared Swift row column produces a visibility warning in the record reason. The example script stops on that warning. Choose an empty column or a separate row, or review an explicit update to the visible paragraph.
+- Match the numeric area mapping, area GUID and page GUIDs on both targets. For an update or deletion, preserve the row, column, item type, template and placement. The receiver checks required dependencies, the text item type and the selected template file under `Files/Templates/Designs/Swift-v2/Paragraph/Swift-v2_Text/`. Supply templates, code, item definitions and assets separately.
+- The CLI rejects unsupported modules, permissions, nested fields, item lists and explicit `/Files/` or `Default.aspx?` references in field values. For deletes it also looks for the paragraph GUID in the candidate's remaining `_content` YML. Review custom links, external consumers and references outside that export independently.
+- A guarded change cannot modify a page, move a paragraph, change a grid row or delete in bulk. The receiver refuses global or language-linked paragraphs, shared items and pages with an approval workflow. Verify these constraints on the target before scheduling a release.
+
+## Preview and apply in Azure Pipelines
+
+Use one build stage, then a staging deployment and a production deployment. Each deployment needs a target-specific preview, approval, write and independent verification. Run the [PowerShell example](../examples/partner/Invoke-ReviewedMerge.ps1) under an exclusive deployment lock for that target. Use one stable HTTPS origin, a secret bearer token supplied as a `SecureString`, a protected mount of the target's `Files/System/Serializer/Upload` and a durable journal shared by every runner. The script's own lock covers only callers sharing that journal.
 
 ```powershell
 $release = @{
     Site = $targetOrigin
     Token = $secureToken
-    AreaId = $areaId
+    AreaId = 1
     Archive = $reviewedZip
     UploadDirectory = $targetUploadMount
     Sha256 = $approvedDigest
-    ExpectedCreates = @($newRowGuid, $newParagraphGuid)
+    ExpectedUpdate = $approvedParagraphGuid
     JournalDirectory = $durableJournal
 }
 & ./examples/partner/Invoke-ReviewedMerge.ps1 @release
-# In the approved job with the same reviewed inputs
+# In the approved job, reconstruct the same inputs for this target.
 & ./examples/partner/Invoke-ReviewedMerge.ps1 @release -Apply
 ```
 
-The first command installs the reviewed merge files and requests a dry run. It makes no content write. The second repeats the preview before writing. Inspect each entry's `records` for kind, GUID, action and reason. Existing pages should be preserved. The default example refuses updates, deletions, unexpected creates or a missing planned identity. Adapt the expected GUIDs for paragraphs added to existing rows. No field values or secrets are required in a receipt.
+Use exactly one expectation from the table. For example, replace the `ExpectedUpdate` line with `ExpectedDelete = $approvedParagraphGuid` for a deletion. For a new row and paragraph, use `ExpectedCreates = @($newRowGuid, $newParagraphGuid)`.
 
-A completed merge results in a durable receipt indexed by target origin and ZIP hash. A rerun verifies the preserved identities and skips the write. A lost reply leaves a pending receipt. Stop, compare the target's command history, logs and stored records with the exact plan, and resolve the outcome under operator review. Never delete a pending record to force a retry. The example cannot make an unknown database outcome atomic. Maintain independent target backups and verify stored values and the storefront after a successful call. Run [the offline contract test](../examples/partner/Test-ReviewedMerge.ps1) without site credentials.
+The first command verifies the digest, uploads and unpacks the ZIP, then requests a strict merge dry run. It changes the merge files without writing site content. Inspect `preview.entries[].records` for kind, GUID, action and reason. The first update or deletion must plan exactly one `Updated` or `Deleted` paragraph. A create may only add the approved identities and preserve existing records. Stop on unexplained differences. The approved job previews again, checks the write result against the plan and records a receipt. Verify stored values and the rendered storefront on staging before previewing production. Keep a recoverable backup for each target.
 
-## Boundaries of this experiment
+## Conflicts and reruns
 
-- The prepared path supports creation of selected paragraphs on matching existing pages and can include their grid rows. Matching area IDs, GUIDs and compatible item types, templates and code must already be in place. Review all scalar fields. Nested lists, modules, explicit assets, permissions and arbitrary linked data are outside this first workflow.
-- The preview is a record-level plan for the target at request time. It does not guarantee that every future service operation succeeds. Data changes between review and apply require a fresh check. The current flow has no universal field-level conflict resolver.
-- [Manifest validation](manifest-validation.md) also affects ordinary imports. Retest existing exports and pipelines before choosing a release. Earlier Serializer builds cannot consume a prepared package.
-- The CLI is published separately from the app for use by the partner's agent. The admin guide and optional read-only Dynamo skill are packaged with the app. A future UI could show the selected records, required references and preserved values before download, calling the same preparation engine.
+- **An editor changes the heading or item title.** A create preserves the existing record. For a guarded update or deletion, the receiver checks the current heading, title, text, subtitle, GUID, column, type and template against the reviewed fingerprint. It reads again under lock at write time. A difference from both the reviewed and intended state stops the change. Compare with the editor, reconcile in Git, obtain a fresh review and rebuild. Never silently refresh the baseline from the target.
+- **The requested state already exists.** The receiver reports `Preserved` for an already applied update or a matching paragraph in the recycle bin after a deletion. A missing or purged target fails. The script accepts a preserved update or deletion only with a completed receipt for that origin, ZIP digest, operation and paragraph. A rerun still previews but skips the content write. Unexpected drift blocks the rerun.
+- **The write response is lost.** The script records `pending` before the write. An unresolved receipt blocks subsequent runs for that origin, including other releases. Compare the exact approved plan with command history, site logs, stored records and the storefront. Have an operator document and reconcile the outcome before resuming. Never discard a pending receipt to trigger another write. The journal and the site database cannot commit atomically.
+
+Run [Test-ReviewedMerge.ps1](../examples/partner/Test-ReviewedMerge.ps1) offline to exercise the pipeline checks without site credentials. [Manifest validation](manifest-validation.md) also affects ordinary imports. Retest those workflows before adopting this experimental build.

@@ -49,6 +49,10 @@ public sealed record Manifest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<string, string>? PreparedFiles { get; init; }
 
+    /// <summary>One opt-in modification of an existing paragraph. Omission never implies deletion.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ParagraphChange? ParagraphChange { get; init; }
+
     /// <summary>
     /// Content ownership R15: the data class of what this mode folder ships (for example
     /// <c>content</c>, <c>master</c>, <c>reference</c>, <c>transactional</c>). Repository metadata:

@@ -22,11 +22,12 @@ function Invoke-RestMethod {
         if($counter.unknown){throw 'Lost response'}
     }
     $action=if($counter.preserve){'Preserved'}else{'Created'}
+    if($counter.request -and !$counter.preserve){$action=$counter.request}
     if($counter.fail){$action='Updated'}
-    $record=[pscustomobject]@{id=$identity;kind='Paragraph';action=$action}
+    $record=[pscustomobject]@{id=$identity;kind='Paragraph';action=$action;reason=$counter.reason}
     $entry=[pscustomobject]@{status='Succeeded';providerType='Content';records=@($record)}
-    return @{model=[pscustomobject]@{mode='merge';dryRun=$dry;totalCreated=[int](!$counter.preserve)
-        totalUpdated=[int]$counter.fail;totalDeleted=0;totalFailed=0;entries=@($entry)}}
+    return @{model=[pscustomobject]@{mode='merge';dryRun=$dry;entryCount=1;totalCreated=[int]($action -eq 'Created')
+        totalSkipped=[int]$counter.preserve;totalUpdated=[int]($action -eq 'Updated');totalDeleted=[int]($action -eq 'Deleted');totalFailed=0;entries=@($entry)}}
 }
 function Assert-Blocked([scriptblock]$Command,[string]$Reason){
     try {& $Command|Out-Null}catch{if($_.Exception.Message -like "*$Reason*"){return};throw}
@@ -37,6 +38,9 @@ try {
     $counter.fail=$true
     Assert-Blocked {& $scriptPath @testParams -Apply} 'create-only'
     $counter.fail=$false
+    $counter.reason='Swift may render only one paragraph in this column. Use a separate row.'
+    Assert-Blocked {& $scriptPath @testParams -Apply} 'Occupied Swift column'
+    $counter.reason=$null
     $null=& $scriptPath @testParams
     if($counter.writes){throw 'Preview attempted a write'}
     $null=& $scriptPath @testParams -Apply
@@ -49,9 +53,34 @@ try {
     Assert-Blocked {& $scriptPath @testParams -Apply} 'Lost response'
     Assert-Blocked {& $scriptPath @testParams -Apply} 'Reconcile'
     if($counter.writes -ne 2){throw 'Uncertain write was retried'}
+    $counter.unknown=$false
+    foreach($op in 'Update','Delete'){
+        $testParams.Site="https://$op.invalid"
+        $null=$testParams.Remove('ExpectedCreates')
+        $null=$testParams.Remove('ExpectedUpdate')
+        $null=$testParams.Remove('ExpectedDelete')
+        $key="Expected$op"
+        $testParams[$key]=$identity
+        $oldWrites=$counter.writes
+        $counter.request=if($op -eq 'Update'){'Deleted'}else{'Updated'}
+        Assert-Blocked {& $scriptPath @testParams -Apply} "Expected one reviewed $op"
+        $counter.request="$($op)d"
+        $testParams[$key]=[guid]::NewGuid()
+        Assert-Blocked {& $scriptPath @testParams -Apply} "Expected one reviewed $op"
+        $testParams[$key]=$identity
+        $preview=& $scriptPath @testParams
+        if($counter.writes -ne $oldWrites -or $preview.skipped){throw 'Wrong operation or target was allowed'}
+        $applied=& $scriptPath @testParams -Apply
+        $counter.preserve=$true
+        $repeated=& $scriptPath @testParams -Apply
+        if(!$repeated.skipped -or $repeated.write -or !$applied.write -or $counter.writes -ne ($oldWrites+1)){throw "Bad $op repeat"}
+        $testParams[$key]=[guid]::NewGuid()
+        Assert-Blocked { & $scriptPath @testParams -Apply } 'recorded approval'
+        $counter.preserve=$false
+    }
     [IO.File]::AppendAllText($archive,'extra')
     Assert-Blocked {& $scriptPath @testParams -Apply} 'digest'
-    'Passed preview, drift, completed rerun, target isolation, lost response, pending retry and changed digest.'
+    'Passed preview, drift, completed rerun, target isolation, lost response, pending retry changed digest, operation and identity guards, update, delete and both repeats.'
 }finally{
     $resolved=(Resolve-Path -LiteralPath $dir).Path
     if ($resolved -ceq [IO.Path]::GetFullPath($dir) -and (Split-Path $resolved -Leaf) -match '^serializer-contract-[a-f0-9]{32}$'){

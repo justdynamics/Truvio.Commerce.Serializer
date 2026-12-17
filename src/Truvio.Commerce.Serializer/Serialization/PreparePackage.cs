@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Truvio.Commerce.Serializer.Configuration;
 using Truvio.Commerce.Serializer.Infrastructure;
@@ -12,11 +13,15 @@ namespace Truvio.Commerce.Serializer.Serialization;
 
 /// <summary>The selected files and the dependency closure, relative to the merge root.</summary>
 public sealed record PreparedPackage(string Archive, string Sha256, IReadOnlyList<string> Selected,
-    IReadOnlyList<string> Dependencies);
+    IReadOnlyList<string> Dependencies)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ParagraphChange? ParagraphChange { get; init; }
+}
 
 /// <summary>
-/// Offline preparation of a create-only paragraph merge for an existing page. Reads only
-/// named paragraphs and their references. The caller supplies an isolated Git checkout.
+/// Offline preparation for existing pages. A create keeps existing records. Updating
+/// or deleting a paragraph requires a separate, explicitly reviewed baseline.
 /// </summary>
 public static class PreparePackage
 {
@@ -25,24 +30,36 @@ public static class PreparePackage
 
     /// <summary>Publishes merge/ and merge.zip together, only after validation. Never edits an export.</summary>
     public static PreparedPackage Build(string root, int areaId, IEnumerable<string> selected,
-        string output, DateTimeOffset? timestamp = null)
+        string output, DateTimeOffset? timestamp = null) =>
+        Build(root, areaId, selected, output, "create", null, timestamp);
+
+    public static PreparedPackage Build(string root, int areaId, IEnumerable<string> selected,
+        string output, string operation, string? baseline, DateTimeOffset? timestamp = null)
     {
         if (areaId < 1) throw new ArgumentOutOfRangeException(nameof(areaId));
+        if (operation is not ("create" or "update" or "delete"))
+            throw new ArgumentException("Choose create, update or delete.");
+        if (operation == "create" ? baseline != null : string.IsNullOrWhiteSpace(baseline))
+            throw new ArgumentException("Supply a reviewed baseline only for update or delete.");
         var source = Path.GetFullPath(root);
+        var previous = baseline == null ? null : Path.GetFullPath(baseline);
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(output));
         if (Path.Exists(destination))
             throw new IOException("Use a fresh output directory.");
-        if (destination.StartsWith(Path.Combine(source, "_content") + Path.DirectorySeparatorChar,
-                StringComparison.OrdinalIgnoreCase))
+        if (new[] { source, previous }.Any(dir => dir != null &&
+            destination.StartsWith(Path.Combine(dir, "_content") + Path.DirectorySeparatorChar,
+                StringComparison.OrdinalIgnoreCase)))
             throw new IOException("Output must be outside _content.");
         var paths = selected.Select(path => path.Replace('\\', '/')).Order(StringComparer.Ordinal).ToArray();
         if (paths.Length == 0 || paths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Length)
             throw new InvalidDataException("Select one or more distinct paragraphs.");
+        if (previous != null && paths.Length != 1)
+            throw new InvalidDataException("Select exactly one paragraph for update or delete.");
         var stage = destination + ".partial-" + Guid.NewGuid().ToString("N");
         var merge = Path.Combine(stage, "merge");
         try
         {
-            var builder = new Selection(source, areaId, merge);
+            var builder = new Selection(source, areaId, merge, operation, previous);
             var manifest = builder.Compose(paths, timestamp ?? DateTimeOffset.UtcNow);
             File.WriteAllText(Path.Combine(merge, "merge-manifest.json"),
                 JsonSerializer.Serialize(manifest, ManifestSchema.ManifestJsonOptions));
@@ -61,7 +78,8 @@ public static class PreparePackage
                 }
             }
             var result = new PreparedPackage(Path.Combine(destination, "merge.zip"), Digest(zip), paths,
-                manifest.PreparedFiles.Keys.Except(paths, StringComparer.Ordinal).ToArray());
+                manifest.PreparedFiles.Keys.Except(paths, StringComparer.Ordinal).ToArray())
+                { ParagraphChange = manifest.ParagraphChange };
             Directory.Move(stage, destination);
             return result;
         }
@@ -77,7 +95,7 @@ public static class PreparePackage
         return Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
     }
 
-    private sealed class Selection(string root, int areaId, string merge)
+    private sealed class Selection(string root, int areaId, string merge, string operation, string? baseline)
     {
         private readonly IDeserializer _reader = new DeserializerBuilder()
             .WithNamingConvention(CamelCaseNamingConvention.Instance).WithDuplicateKeyChecking().Build();
@@ -85,6 +103,7 @@ public static class PreparePackage
         private readonly Dictionary<Guid, string> _identities = new();
         private readonly SortedDictionary<string, string> _digests = new(StringComparer.Ordinal);
         private readonly HashSet<string> _written = new(StringComparer.OrdinalIgnoreCase);
+        private ParagraphChange? _change;
 
         public Manifest Compose(string[] paths, DateTimeOffset timestamp)
         {
@@ -103,6 +122,8 @@ public static class PreparePackage
             var areaDir = pages[0].Key.Split('/')[1];
             var areaPath = $"_content/{areaDir}/area.yml";
             var area = Read<SerializedArea>(areaPath);
+            if (baseline != null && Read<SerializedArea>(areaPath, baseline).AreaId != area.AreaId)
+                throw new InvalidDataException("The area identity changed since review.");
             Identity(area.AreaId, areaPath);
             if (string.IsNullOrWhiteSpace(area.Name))
                 throw new InvalidDataException("Missing area name.");
@@ -123,6 +144,8 @@ public static class PreparePackage
                     files.Add(path);
                     if (_digests.ContainsKey(path)) continue;
                     var reference = Read<SerializedPage>(path);
+                    if (baseline != null && Read<SerializedPage>(path, baseline).PageUniqueId != reference.PageUniqueId)
+                        throw new InvalidDataException($"The page identity changed at {path}.");
                     Identity(reference.PageUniqueId, path);
                     pageId = reference.PageUniqueId;
                     if (string.IsNullOrWhiteSpace(reference.Name) || (parent == page.Key && reference.IsStructuralStub))
@@ -150,9 +173,11 @@ public static class PreparePackage
             var tree = new FileSystemStore().ReadTree(contentRoot, area.Name);
             var references = new TemplateReferenceScanner().Scan(tree.Pages);
             var existing = Read<List<TemplateReference>>(Templates);
+            var reviewed = baseline == null ? null : Read<List<TemplateReference>>(Templates, baseline);
             foreach (var item in references)
             {
-                if (existing.Count(r => r.Kind == item.Kind && r.Path == item.Path) != 1)
+                if (existing.Count(r => r.Kind == item.Kind && r.Path == item.Path) != 1 ||
+                    (reviewed != null && reviewed.Count(r => r.Kind == item.Kind && r.Path == item.Path) != 1))
                     throw new InvalidDataException($"Missing or ambiguous {item.Kind} reference '{item.Path}' in {Templates}.");
             }
             new TemplateAssetManifest().Write(contentRoot, references);
@@ -160,7 +185,7 @@ public static class PreparePackage
             return new Manifest
             {
                 SchemaVersion = ManifestSchema.CurrentVersion, Mode = "merge", Complete = true,
-                WrittenAtUtc = timestamp.UtcDateTime, Entries = entries, PreparedFiles = _digests,
+                WrittenAtUtc = timestamp.UtcDateTime, Entries = entries, PreparedFiles = _digests, ParagraphChange = _change,
                 ExcludeFieldsByItemType = new Dictionary<string, List<string>>(),
                 ExcludeXmlElementsByType = new Dictionary<string, List<string>>()
             };
@@ -168,21 +193,20 @@ public static class PreparePackage
 
         private void IncludeParagraph(string path, string page, Guid pageId, ISet<string> files)
         {
-            var paragraph = Read<SerializedParagraph>(path);
+            var before = baseline == null ? null : ProjectParagraph(Read<SerializedParagraph>(path, baseline), pageId, path);
+            var paragraph = operation == "delete" ? before! : ProjectParagraph(Read<SerializedParagraph>(path), pageId, path);
             Identity(paragraph.ParagraphUniqueId, path);
-            if (!string.IsNullOrWhiteSpace(paragraph.Template) && !ManifestFileValidation.SafePath(paragraph.Template))
-                throw new InvalidDataException($"Invalid paragraph template at {path}.");
-            if (paragraph.Permissions.Count != 0 || paragraph.ItemLists?.Count > 0 ||
-                paragraph.ItemListOptions?.Count > 0 || !string.IsNullOrEmpty(paragraph.ModuleSystemName) ||
-                !string.IsNullOrEmpty(paragraph.ModuleSettings))
-                throw new InvalidDataException($"Unsupported permissions, module or item list at {path}.");
             var parent = path[..path.LastIndexOf('/')];
+            Guid? rowId = null;
             if (parent != page)
             {
                 if (paragraph.ColumnId is null || path != $"{parent}/paragraph-c{paragraph.ColumnId}-{paragraph.SortOrder}.yml")
                     throw new InvalidDataException($"Column or sort order does not match {path}.");
                 var grid = parent + "/grid-row.yml";
                 var row = Read<SerializedGridRow>(grid);
+                rowId = row.Id;
+                if (baseline != null && _writer.Serialize(Read<SerializedGridRow>(grid, baseline)) != _writer.Serialize(row))
+                    throw new InvalidDataException($"Review row changes separately at {grid}.");
                 if (string.IsNullOrWhiteSpace(row.DefinitionId) || row.Permissions.Count != 0 ||
                     !string.IsNullOrWhiteSpace(row.BackgroundImage) || row.Columns.Any(c => c.Paragraphs.Count != 0) ||
                     row.Columns.Select(c => c.Id).Distinct().Count() != row.Columns.Count ||
@@ -198,11 +222,61 @@ public static class PreparePackage
                 $"^paragraph-p{paragraph.SortOrder}(-[0-9a-f]{{6}})?[.]yml$"))
                 throw new InvalidDataException($"Page paragraph metadata does not match {path}.");
             files.Add(path);
-            Write(path, paragraph with
+            if (before != null)
+                _change = ReviewChange(before, paragraph, path, pageId, rowId);
+            Write(path, paragraph);
+        }
+
+        private ParagraphChange ReviewChange(SerializedParagraph before, SerializedParagraph after,
+            string path, Guid pageId, Guid? rowId)
+        {
+            var expected = ParagraphChange.Fingerprint(before);
+            var candidate = ParagraphChange.Fingerprint(after);
+            if (operation == "delete")
+            {
+                if (Path.Exists(Path.Combine(root, path)))
+                    throw new InvalidDataException("Remove the selected paragraph from the reviewed candidate before deleting it.");
+                // A rename or a remaining reference in the checkout must not become a deletion.
+                var options = new EnumerationOptions
+                {
+                    RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint
+                };
+                foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "_content"), "*.yml", options))
+                    if (File.ReadLines(file).Any(line =>
+                            line.Contains(before.ParagraphUniqueId.ToString("D"), StringComparison.OrdinalIgnoreCase) ||
+                            line.Contains(before.ParagraphUniqueId.ToString("N"), StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidDataException("The paragraph is still present or referenced in the candidate.");
+            }
+            else
+            {
+                if (candidate == expected)
+                    throw new InvalidDataException("The update must change the heading, title or text.");
+                // Compare the entire projected document except the three editable values.
+                var fields = new Dictionary<string, object>(before.Fields)
+                    { ["Title"] = after.Fields["Title"], ["Text"] = after.Fields["Text"] };
+                if (_writer.Serialize(before with { Header = after.Header, Fields = fields }) != _writer.Serialize(after))
+                    throw new InvalidDataException("Only the heading, title and text may change in this operation.");
+            }
+            return new ParagraphChange
+            {
+                Operation = operation, PageId = pageId, RowId = rowId, ParagraphId = before.ParagraphUniqueId,
+                BeforeSha256 = expected, Path = path
+            };
+        }
+
+        private static SerializedParagraph ProjectParagraph(SerializedParagraph paragraph, Guid pageId, string path)
+        {
+            if (!string.IsNullOrWhiteSpace(paragraph.Template) && !ManifestFileValidation.SafePath(paragraph.Template))
+                throw new InvalidDataException($"Invalid paragraph template at {path}.");
+            if (paragraph.Permissions.Count != 0 || paragraph.ItemLists?.Count > 0 ||
+                paragraph.ItemListOptions?.Count > 0 || !string.IsNullOrEmpty(paragraph.ModuleSystemName) ||
+                !string.IsNullOrEmpty(paragraph.ModuleSettings))
+                throw new InvalidDataException($"Unsupported permissions, module or item list at {path}.");
+            return paragraph with
             {
                 Ownership = Keep, SourceParagraphId = null, Fields = Fields(paragraph.Fields, pageId),
                 CreatedBy = null, UpdatedBy = null, CreatedDate = null, UpdatedDate = null
-            });
+            };
         }
 
         private static Dictionary<string, object> Fields(Dictionary<string, object> source, Guid pageId)
@@ -237,9 +311,9 @@ public static class PreparePackage
             throw new InvalidDataException($"Select a paragraph document, got {path}.");
         }
 
-        private T Read<T>(string path) where T : class
+        private T Read<T>(string path, string? directory = null) where T : class
         {
-            var file = root;
+            var file = directory ?? root;
             foreach (var part in path.Split('/'))
             {
                 var next = Path.Combine(file, part);
