@@ -91,6 +91,25 @@ public class FlatFileStoreTests : IDisposable
         Assert.Equal("Test", nameValue?.ToString());
     }
 
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\n\n")]
+    [InlineData("a\n")]
+    [InlineData("a\n\n")]
+    [InlineData("\n a\nb")]
+    [InlineData("\r\n")]
+    [InlineData("a\r\nb\r\n")]
+    public void WriteRow_LineBreaks_ReadBackUnchanged(string value)
+    {
+        _store.WriteRow(_tempDir, "LineBreaks", "row",
+            new Dictionary<string, object?> { ["Before"] = "b", ["Value"] = value, ["After"] = "a" });
+
+        var row = Assert.Single(_store.ReadAllRows(_tempDir, "LineBreaks"));
+        Assert.Equal(value, row["Value"]);
+        Assert.Equal("b", row["Before"]);
+        Assert.Equal("a", row["After"]);
+    }
+
     [Fact]
     public void WriteMeta_CreatesMetaYml()
     {

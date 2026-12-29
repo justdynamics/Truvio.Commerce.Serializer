@@ -102,9 +102,10 @@ and [layer/edition catalog](https://github.com/justdynamics/Truvio.Commerce.Dist
 # 1. Build the DLL
 dotnet build src/Truvio.Commerce.Serializer/ -c Release
 
-# 2. Copy to your DW instance's bin/ directory
-cp src/Truvio.Commerce.Serializer/bin/Release/net8.0/Truvio.Commerce.Serializer.dll \
-   /path/to/your/dw-instance/bin/
+# 2. Install the package the build wrote, src/Truvio.Commerce.Serializer/bin/Release/*.nupkg,
+#    as a local app in the DW admin. The install downloads YamlDotNet 18.1.2 from nuget.org
+#    into the app's own folder. Copying only the DLL into bin/ no longer works: Dynamicweb
+#    ships an older YamlDotNet and the app fails to load on it.
 
 # 3. Restart the DW host, then sign in and go to
 #    Settings > Developer > Serialize > Predicates to configure what to sync.
@@ -240,7 +241,7 @@ secret management, pre-commit link sweeps, and the Merge-vs-Replace split — ar
 - .NET 8.0
 - Truvio Commerce 10.17.5 or newer
 - SQL Server (via the Truvio Commerce data layer)
-- YamlDotNet 13.7.1
+- YamlDotNet 18.1.2
 
 Proven on Dynamicweb release ring R1 (milestone 10.28, .NET 10); installs on
 10.17.5 or newer.
