@@ -9,6 +9,27 @@ starts at 1.0.3-beta.
 
 ## Unreleased
 
+### Security
+
+- **YamlDotNet 13.7.1 is replaced by 18.1.2** (CVE-2026-142212, GHSA-r5w3-c3gf-w53h). The flaw
+  is in `YamlStream`, which the engine does not use. The YAML files do not change: a site
+  export and a site database written with the old and the new version are the same byte for
+  byte, and existing files read back the same.
+- **How the app is installed matters from here on.** Dynamicweb ships its own, older YamlDotNet
+  (13.7.1 or 16.3.0). Installing the package puts 18.1.2 in the app's own folder, beside
+  Dynamicweb's copy; that needs access to nuget.org. Copying only the DLL into `bin/` no longer
+  works: the app fails to load. The app store under *Available apps* offers a version only when
+  the host's YamlDotNet meets its minimum, so it keeps offering 1.1.1-beta.
+
+### Fixed
+
+- A text that is exactly one line break is read back as that line break; it came back empty.
+
+### Known behaviour
+
+- Item lists nested more than about 40 levels deep no longer read: YamlDotNet now stops at a
+  fixed depth.
+
 ## 1.1.1-beta
 
 ### Fixed

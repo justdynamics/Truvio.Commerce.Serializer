@@ -440,6 +440,9 @@ deploy:target:
     - main
   needs: [build:dll]
   script:
+    # 0. The DLL alone is not enough since the YamlDotNet 18.1.2 upgrade: Dynamicweb ships an
+    #    older YamlDotNet. Install the .nupkg on the host once, or deploy YamlDotNet.dll 18.1.2
+    #    beside the app's DLL in its folder under Files/System/AddIns/Installed.
     # 1. Deploy the app — mechanism depends on hosting; this example assumes
     #    an App Service deploy via publish profile. Swap for rsync/scp/etc.
     - az webapp deploy --resource-group "$AZURE_RG" --name "$AZURE_WEBAPP" \

@@ -31,7 +31,7 @@ Optional but recommended:
 - `sqlcmd` on `PATH` if you plan to run the cleanup scripts under
   `tools/swift22-cleanup/` against a reference install.
 
-## Install the DLL
+## Install the app
 
 From the repo root:
 
@@ -39,13 +39,12 @@ From the repo root:
 dotnet build src/Truvio.Commerce.Serializer/ -c Release
 ```
 
-Copy the built DLL to both DW hosts:
+Install the package the build wrote, `src/Truvio.Commerce.Serializer/bin/Release/*.nupkg`, as a
+local app on both DW hosts. The install downloads YamlDotNet 18.1.2 from nuget.org into the
+app's own folder, so the host needs access to nuget.org at that moment.
 
-```bash
-# Repeat for the target host
-cp src/Truvio.Commerce.Serializer/bin/Release/net8.0/Truvio.Commerce.Serializer.dll \
-   /path/to/your-dw-host/bin/
-```
+> **Copying only the DLL no longer works.** The app needs YamlDotNet 18.1.2 and Dynamicweb ships
+> an older version, so the app fails to load without its own copy. 
 
 Restart each host. When it comes back up, sign in and confirm the
 `Settings > Developer > Serialize` navigation node is present — that's the
