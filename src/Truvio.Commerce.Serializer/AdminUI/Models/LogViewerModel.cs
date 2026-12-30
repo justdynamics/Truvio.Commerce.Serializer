@@ -112,8 +112,11 @@ public sealed class LogViewerModel : DataViewModelBase
 
     private void LoadFileData(string logDir, string fileName)
     {
-        var filePath = Path.Combine(logDir, fileName);
-        if (!File.Exists(filePath))
+        // The name comes back from the screen: only a log file that is in the folder is opened,
+        // never a path ("../../GlobalSettings.config") to something else.
+        var filePath = LogFileWriter.GetLogFiles(logDir)
+            .FirstOrDefault(f => f.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase))?.FullName;
+        if (filePath is null)
             return;
 
         // Parse summary header
@@ -146,11 +149,10 @@ public sealed class LogViewerModel : DataViewModelBase
 
         // Read raw log text (everything after the summary end marker)
         var content = File.ReadAllText(filePath);
-        const string endMarker = "=== END SUMMARY ===";
-        var endIdx = content.IndexOf(endMarker, StringComparison.Ordinal);
+        var endIdx = LogFileWriter.IndexOfSummaryEnd(content);
         if (endIdx >= 0)
         {
-            RawLogText = content[(endIdx + endMarker.Length)..].TrimStart('\r', '\n');
+            RawLogText = content[(endIdx + LogFileWriter.SummaryEndMarker.Length)..].TrimStart('\r', '\n');
         }
         else
         {

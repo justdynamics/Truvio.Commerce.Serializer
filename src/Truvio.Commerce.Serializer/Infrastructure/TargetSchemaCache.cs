@@ -150,6 +150,19 @@ public class TargetSchemaCache
             return value;
         }
 
+        // Documents written through 1.1.1-beta carry a binary value as a list of numbers.
+        if (value is IEnumerable<object?> list && dataType.ToLowerInvariant() is "varbinary" or "binary" or "image")
+        {
+            var bytes = new List<byte>();
+            foreach (var element in list)
+            {
+                if (!byte.TryParse(element?.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var b))
+                    return value;
+                bytes.Add(b);
+            }
+            return bytes.ToArray();
+        }
+
         // Non-string incoming value: int → long for bigint (carried from SqlTableProvider.CoerceRowTypes)
         if (dataType.Equals("bigint", StringComparison.OrdinalIgnoreCase) && value is int intVal)
             return (long)intVal;

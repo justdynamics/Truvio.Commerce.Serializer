@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text.RegularExpressions;
 using Dynamicweb.Content;
 using Truvio.Commerce.Serializer.Configuration;
+using Truvio.Commerce.Serializer.Infrastructure;
 using Truvio.Commerce.Serializer.Models;
 
 namespace Truvio.Commerce.Serializer.Serialization;
@@ -76,7 +77,7 @@ public static class PackageBuilder
             if (includeAssets && !string.IsNullOrEmpty(filesRoot))
                 BundleReferencedAssets(tempDir, filesRoot);
 
-            var zipFileName = $"Serializer_{SanitizeFileName(pageName)}_{DateTime.Now:yyyy-MM-dd}.zip";
+            var zipFileName = $"Serializer_{FileNames.FileStem(pageName)}_{DateTime.Now:yyyy-MM-dd}.zip";
             var zipPath = Path.Combine(Path.GetTempPath(), "Serializer", zipFileName);
             Directory.CreateDirectory(Path.GetDirectoryName(zipPath)!);
 
@@ -203,11 +204,5 @@ public static class PackageBuilder
             copied++;
         }
         return copied;
-    }
-
-    private static string SanitizeFileName(string name)
-    {
-        var invalid = Path.GetInvalidFileNameChars();
-        return new string(name.Select(c => invalid.Contains(c) ? '_' : c).ToArray());
     }
 }

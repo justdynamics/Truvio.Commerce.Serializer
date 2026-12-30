@@ -31,11 +31,11 @@ public record SweepResult(IReadOnlyList<UnresolvedLink> Unresolved, int Resolved
 public class BaselineLinkSweeper
 {
     private static readonly Regex InternalLinkPattern = new(
-        @"(Default\.aspx\?ID=)(\d+)(#(\d+))?",
+        @"(Default\.aspx\?ID=)([0-9]+)(#([0-9]+))?",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex SelectedValuePattern = new(
-        @"(""SelectedValue"":\s*"")(\d+)("")",
+        @"(""SelectedValue"":\s*"")([0-9]+)("")",
         RegexOptions.Compiled);
 
     public SweepResult Sweep(List<SerializedPage> allPages)

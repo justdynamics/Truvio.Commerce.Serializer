@@ -32,7 +32,7 @@ public class FileSystemStore : IContentStore
 
     public void WriteTree(SerializedArea area, string rootDirectory)
     {
-        var areaFolderName = SanitizeFolderName(area.Name);
+        var areaFolderName = FileNames.Folder(area.Name);
         var areaDirectory = Path.Combine(rootDirectory, areaFolderName);
         Directory.CreateDirectory(areaDirectory);
 
@@ -41,7 +41,9 @@ public class FileSystemStore : IContentStore
         WriteYamlFile(Path.Combine(areaDirectory, "area.yml"), areaForYaml, omitEmptyCollections: true);
 
         var usedPageNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var sortedPages = area.Pages.OrderBy(p => p.SortOrder).ThenBy(p => p.Name);
+        // Ordinal: with the host's culture, which of two same-named pages gets the plain folder
+        // name could differ between hosts.
+        var sortedPages = area.Pages.OrderBy(p => p.SortOrder).ThenBy(p => p.Name, StringComparer.Ordinal);
 
         foreach (var page in sortedPages)
         {
@@ -60,7 +62,7 @@ public class FileSystemStore : IContentStore
 
     private void WritePage(SerializedPage page, string parentDirectory, HashSet<string> usedNames)
     {
-        var sanitizedPageName = SanitizeFolderName(page.Name);
+        var sanitizedPageName = FileNames.Folder(page.Name);
         var pageFolderName = ResolveExistingPageFolders
             ? GetExistingPageFolderName(parentDirectory, sanitizedPageName, page.PageUniqueId, usedNames)
             : GetPageFolderName(sanitizedPageName, page.PageUniqueId, usedNames);
@@ -71,7 +73,7 @@ public class FileSystemStore : IContentStore
         if (ResolveExistingPageFolders && page.IsStructuralStub
             && ReadPageProbe(pageYmlPath) is { IsStructuralStub: false })
         {
-            WriteChildPages(page, pageDirectory);
+            WriteChildPages(page, pageDirectory, usedNames: new HashSet<string>(StringComparer.OrdinalIgnoreCase));
             return;
         }
 
@@ -104,7 +106,7 @@ public class FileSystemStore : IContentStore
         var usedPageParagraphNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var paragraph in page.Paragraphs.OrderBy(p => p.SortOrder))
         {
-            var fileName = GetPageParagraphFileName(paragraph.SortOrder, paragraph.ParagraphUniqueId, usedPageParagraphNames);
+            var fileName = UniqueName($"paragraph-p{paragraph.SortOrder}", paragraph.ParagraphUniqueId, usedPageParagraphNames) + ".yml";
             var paragraphForYaml = paragraph with { Fields = SortFields(paragraph.Fields) };
             WriteYamlFile(Path.Combine(pageDirectory, fileName), paragraphForYaml);
         }
@@ -118,7 +120,7 @@ public class FileSystemStore : IContentStore
         var sortedGridRows = page.GridRows.OrderBy(gr => gr.SortOrder);
         foreach (var gridRow in sortedGridRows)
         {
-            var gridRowFolderName = GetGridRowFolderName(gridRow.SortOrder, gridRow.Id, usedGridRowNames);
+            var gridRowFolderName = UniqueName($"grid-row-{gridRow.SortOrder}", gridRow.Id, usedGridRowNames);
             var gridRowDirectory = Path.Combine(pageDirectory, gridRowFolderName);
             Directory.CreateDirectory(gridRowDirectory);
 
@@ -130,14 +132,17 @@ public class FileSystemStore : IContentStore
             var gridRowForYaml = gridRow with { Columns = columnsForYaml };
             WriteYamlFile(Path.Combine(gridRowDirectory, "grid-row.yml"), gridRowForYaml, omitEmptyCollections: true);
 
-            // Write paragraphs from all columns — column-aware filenames prevent SortOrder collisions
+            // Write paragraphs from all columns. Two paragraphs in one column can share a
+            // SortOrder as well (Dynamicweb's default is 0): the second gets a GUID suffix.
+            var usedParagraphNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var column in gridRow.Columns)
             {
                 var sortedParagraphs = column.Paragraphs.OrderBy(p => p.SortOrder);
                 foreach (var paragraph in sortedParagraphs)
                 {
                     var paragraphWithColumn = paragraph with { ColumnId = column.Id };
-                    var paragraphFileName = $"paragraph-c{column.Id}-{paragraph.SortOrder}.yml";
+                    var paragraphFileName = UniqueName($"paragraph-c{column.Id}-{paragraph.SortOrder}",
+                        paragraph.ParagraphUniqueId, usedParagraphNames) + ".yml";
                     var paragraphPath = Path.Combine(gridRowDirectory, paragraphFileName);
                     var paragraphForYaml = paragraphWithColumn with { Fields = SortFields(paragraphWithColumn.Fields) };
                     WriteYamlFile(paragraphPath, paragraphForYaml);
@@ -145,17 +150,17 @@ public class FileSystemStore : IContentStore
             }
         }
 
-        WriteChildPages(page, pageDirectory);
+        // A child page named "grid-row-1" must not end up in the folder of that grid row.
+        WriteChildPages(page, pageDirectory, usedNames: usedGridRowNames);
     }
 
-    private void WriteChildPages(SerializedPage page, string pageDirectory)
+    private void WriteChildPages(SerializedPage page, string pageDirectory, HashSet<string> usedNames)
     {
         // Recursively write child pages — sibling dedup is per-level, not global
-        var usedChildNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var sortedChildren = page.Children.OrderBy(c => c.SortOrder).ThenBy(c => c.Name);
+        var sortedChildren = page.Children.OrderBy(c => c.SortOrder).ThenBy(c => c.Name, StringComparer.Ordinal);
         foreach (var child in sortedChildren)
         {
-            WritePage(child, pageDirectory, usedChildNames);
+            WritePage(child, pageDirectory, usedNames);
         }
     }
 
@@ -206,22 +211,7 @@ public class FileSystemStore : IContentStore
 
     public SerializedArea ReadTree(string rootDirectory, string? areaName = null)
     {
-        var areaDirs = Directory.GetDirectories(rootDirectory);
-        if (areaDirs.Length == 0)
-            throw new InvalidOperationException($"No area directory found in '{rootDirectory}'.");
-
-        // If area name specified, find the matching subdirectory
-        string areaDirectory;
-        if (!string.IsNullOrEmpty(areaName))
-        {
-            areaDirectory = areaDirs.FirstOrDefault(d =>
-                Path.GetFileName(d).Equals(areaName, StringComparison.OrdinalIgnoreCase))
-                ?? areaDirs[0]; // fall back to first if not found
-        }
-        else
-        {
-            areaDirectory = areaDirs[0];
-        }
+        var areaDirectory = FindAreaDirectory(rootDirectory, areaName);
         var areaYmlPath = Path.Combine(areaDirectory, "area.yml");
         var area = ReadYamlFile<SerializedArea>(areaYmlPath);
 
@@ -239,6 +229,33 @@ public class FileSystemStore : IContentStore
         }
 
         return area with { Pages = pages };
+    }
+
+    /// <summary>
+    /// The folder of the website named <paramref name="areaName"/>, by the name
+    /// <see cref="WriteTree"/> gives it ("Shop: EU" is in "Shop_ EU"). A tree with one website is
+    /// that website whatever its name, so it can be delivered to one that is named differently.
+    /// With more than one, a name that is not there is an error: taking the first wrote one
+    /// website's properties onto another.
+    /// </summary>
+    private static string FindAreaDirectory(string rootDirectory, string? areaName)
+    {
+        var areaDirs = Directory.GetDirectories(rootDirectory);
+        if (areaDirs.Length == 0)
+            throw new InvalidOperationException($"No area directory found in '{rootDirectory}'.");
+        if (string.IsNullOrEmpty(areaName))
+            return areaDirs[0];
+
+        string? Named(string folder) => areaDirs.FirstOrDefault(d =>
+            Path.GetFileName(d).Equals(folder, StringComparison.OrdinalIgnoreCase));
+        if ((Named(areaName) ?? Named(FileNames.Folder(areaName))) is { } match)
+            return match;
+
+        var websites = areaDirs.Where(d => File.Exists(Path.Combine(d, "area.yml"))).ToList();
+        return websites.Count == 1
+            ? websites[0]
+            : throw new InvalidOperationException(
+                $"No folder for website '{areaName}' in '{rootDirectory}'. It holds {string.Join(", ", areaDirs.Select(d => $"'{Path.GetFileName(d)}'"))}.");
     }
 
     private SerializedPage ReadPage(string pageDirectory, string? contentRoot = null)
@@ -270,7 +287,7 @@ public class FileSystemStore : IContentStore
 
                 // Find paragraph files — paragraph-{N}.yml
                 var paragraphFiles = Directory.GetFiles(pageSubdir, "paragraph-*.yml")
-                    .OrderBy(f => f);
+                    .OrderBy(f => f, StringComparer.Ordinal);
 
                 // Reconstruct columns with paragraphs
                 // Paragraphs are written flat in the grid-row folder; we re-attach them to the first column
@@ -313,16 +330,6 @@ public class FileSystemStore : IContentStore
     // Helpers
     // -------------------------------------------------------------------------
 
-    private static string SanitizeFolderName(string name)
-    {
-        var trimmed = name.Trim();
-        if (string.IsNullOrEmpty(trimmed))
-            return "_unnamed";
-
-        var invalid = Path.GetInvalidFileNameChars();
-        return string.Concat(trimmed.Select(c => invalid.Contains(c) ? '_' : c));
-    }
-
     private static string GetPageFolderName(string sanitizedName, Guid pageGuid, HashSet<string> usedNames)
     {
         if (!usedNames.Contains(sanitizedName))
@@ -338,38 +345,17 @@ public class FileSystemStore : IContentStore
     }
 
     /// <summary>
-    /// Foundry #1315: file name for a page-level paragraph. Deduped on SortOrder collision the
-    /// same way grid-row folders are — DW's Sort defaults to 0, so several gridless paragraphs
-    /// on one page routinely share it.
+    /// <paramref name="baseName"/>, or with a short GUID suffix when a sibling already has it: grid
+    /// rows and paragraphs are named by their SortOrder, which several on one page routinely share.
     /// </summary>
-    private static string GetPageParagraphFileName(int sortOrder, Guid paragraphGuid, HashSet<string> usedNames)
+    private static string UniqueName(string baseName, Guid guid, HashSet<string> usedNames)
     {
-        var baseName = $"paragraph-p{sortOrder}";
-        if (!usedNames.Contains(baseName))
-        {
-            usedNames.Add(baseName);
-            return baseName + ".yml";
-        }
-
-        var suffix = paragraphGuid.ToString("N")[..6];
-        var dedupedName = $"{baseName}-{suffix}";
-        usedNames.Add(dedupedName);
-        return dedupedName + ".yml";
-    }
-
-    private static string GetGridRowFolderName(int sortOrder, Guid gridRowGuid, HashSet<string> usedNames)
-    {
-        var baseName = $"grid-row-{sortOrder}";
-        if (!usedNames.Contains(baseName))
-        {
-            usedNames.Add(baseName);
+        if (usedNames.Add(baseName))
             return baseName;
-        }
 
-        var suffix = gridRowGuid.ToString("N")[..6];
-        var dedupedName = $"{baseName}-{suffix}";
-        usedNames.Add(dedupedName);
-        return dedupedName;
+        var unique = $"{baseName}-{guid.ToString("N")[..6]}";
+        usedNames.Add(unique);
+        return unique;
     }
 
     private static string SafeGetDirectory(string parentDirectory, string folderName, Guid guid)
@@ -393,7 +379,7 @@ public class FileSystemStore : IContentStore
             else
             {
                 truncatedName = folderName.Length > maxFolderLength - suffix.Length
-                    ? folderName[..(maxFolderLength - suffix.Length)] + suffix
+                    ? FileNames.Cut(folderName, maxFolderLength - suffix.Length) + suffix
                     : folderName;
             }
 

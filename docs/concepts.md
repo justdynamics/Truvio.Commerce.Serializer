@@ -173,11 +173,17 @@ matches the content tree in DW admin. SqlTable predicates produce a flat
 directory per table, with one file per row named by `nameColumn` (or a composite
 key derived from the primary key if `nameColumn` is unset).
 
+Page, website and row names are free text, so a file or folder name can differ from
+the name inside the document: a character a file name cannot hold becomes `_`, a folder
+loses trailing dots and spaces, and a name Windows reserves (`nul`, `con`) gets a `_`.
+Siblings that would end up with the same name get a short suffix. The rules are the same on
+every platform.
+
 A paragraph can sit inside a grid row or **directly on the page**
 (`ParagraphGridRowId = 0`, rendered through `Model.Placeholder(...)` rather than
 through the grid — stock Swift 2 builds its service pages that way). Grid-row
 paragraphs are written inside their `grid-row-N/` folder as
-`paragraph-c<column>-<sort>.yml`; page-level paragraphs are written beside
+`paragraph-c<column>-<sort>.yml` (with a short suffix when two share a sort); page-level paragraphs are written beside
 `page.yml` as `paragraph-p<sort>.yml` and carry the paragraph's `container`. Both
 round-trip; a page-level paragraph is deserialized back with `GridRowId 0`, and
 the count is logged on both sides so a drop is visible.
