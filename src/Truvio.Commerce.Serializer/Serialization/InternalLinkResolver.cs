@@ -31,11 +31,13 @@ public class InternalLinkResolver
     /// Boundary-aware regex: matches Default.aspx?ID=NNN optionally followed by #PPP.
     /// Group 1 = prefix (Default.aspx?ID=), Group 2 = page ID digits,
     /// Group 3 = full fragment (#PPP), Group 4 = paragraph ID digits.
-    /// Greedy \d+ naturally captures the full number.
+    /// Greedy [0-9]+ naturally captures the full number. Not \d, which also matches the digits of
+    /// other scripts, and those do not parse; a number too large for an id does not either, so a
+    /// match is never assumed to be an id.
     /// IgnoreCase handles default.aspx?id= variants.
     /// </summary>
     private static readonly Regex InternalLinkPattern = new(
-        @"(Default\.aspx\?ID=)(\d+)(#(\d+))?",
+        @"(Default\.aspx\?ID=)([0-9]+)(#([0-9]+))?",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     /// <summary>
@@ -43,7 +45,7 @@ public class InternalLinkResolver
     /// Group 1 = prefix ("SelectedValue": "), Group 2 = digits, Group 3 = closing quote.
     /// </summary>
     private static readonly Regex SelectedValuePattern = new(
-        @"(""SelectedValue"":\s*"")(\d+)("")",
+        @"(""SelectedValue"":\s*"")([0-9]+)("")",
         RegexOptions.Compiled);
 
     /// <param name="deferredSourcePageIds">
@@ -179,9 +181,9 @@ public class InternalLinkResolver
     /// <c>CheckboxListEditor</c>). Nine digits at most so every id parses as an int.
     /// </summary>
     private static readonly Regex OptionIdListPattern = new(
-        @"^\s*\d{1,9}(\s*,\s*\d{1,9})*\s*$", RegexOptions.Compiled);
+        @"^\s*[0-9]{1,9}(\s*,\s*[0-9]{1,9})*\s*$", RegexOptions.Compiled);
 
-    private static readonly Regex OptionIdPattern = new(@"\d+", RegexOptions.Compiled);
+    private static readonly Regex OptionIdPattern = new(@"[0-9]+", RegexOptions.Compiled);
 
     /// <summary>
     /// Engine issue #32: resolve the value of an option-list field whose source yields a page
@@ -296,16 +298,21 @@ public class InternalLinkResolver
         // Also resolve "SelectedValue": "NNN" in ButtonEditor JSON
         fieldValue = SelectedValuePattern.Replace(fieldValue, match =>
         {
-            var sourceId = int.Parse(match.Groups[2].Value);
-            if (_sourceToTargetPageIds.TryGetValue(sourceId, out var targetId))
+            if (int.TryParse(match.Groups[2].Value, out var sourceId)
+                && _sourceToTargetPageIds.TryGetValue(sourceId, out var targetId))
                 return match.Groups[1].Value + targetId.ToString() + match.Groups[3].Value;
             return match.Value;
         });
 
         return InternalLinkPattern.Replace(fieldValue, match =>
         {
-            var sourcePageId = int.Parse(match.Groups[2].Value);
             var hasFragment = match.Groups[4].Success;
+            if (!int.TryParse(match.Groups[2].Value, out var sourcePageId))
+            {
+                _log?.Invoke($"  WARNING: Unresolvable page ID {match.Groups[2].Value} in link{Where()}");
+                _unresolvedCount++;
+                return match.Value;
+            }
 
             // Engine issue #15: ID=0 is "no page", never a mapping key.
             if (sourcePageId == 0)
@@ -318,17 +325,17 @@ public class InternalLinkResolver
 
                 if (hasFragment)
                 {
-                    var sourceParagraphId = int.Parse(match.Groups[4].Value);
-                    if (_sourceToTargetParagraphIds.TryGetValue(sourceParagraphId, out var targetParagraphId))
+                    if (int.TryParse(match.Groups[4].Value, out var sourceParagraphId)
+                        && _sourceToTargetParagraphIds.TryGetValue(sourceParagraphId, out var targetParagraphId))
                     {
                         _paragraphResolvedCount++;
                         result += "#" + targetParagraphId.ToString();
                     }
                     else
                     {
-                        _log?.Invoke($"  WARNING: Unresolvable paragraph ID {sourceParagraphId} in anchor link{Where()}");
+                        _log?.Invoke($"  WARNING: Unresolvable paragraph ID {match.Groups[4].Value} in anchor link{Where()}");
                         _paragraphUnresolvedCount++;
-                        result += "#" + sourceParagraphId.ToString();
+                        result += match.Groups[3].Value;
                     }
                 }
 

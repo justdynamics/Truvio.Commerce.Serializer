@@ -12,6 +12,19 @@ namespace Truvio.Commerce.Serializer.Infrastructure;
 public static class XmlFormatter
 {
     /// <summary>
+    /// Parses without the spaces that only lay the document out, those between elements. Spaces
+    /// that are all an element holds are its value (a separator parameter set to " ") and stay.
+    /// </summary>
+    private static XDocument Parse(string xml)
+    {
+        var document = XDocument.Parse(xml, LoadOptions.PreserveWhitespace);
+        document.DescendantNodes().OfType<XText>()
+            .Where(text => text is not XCData && string.IsNullOrWhiteSpace(text.Value) && text.Parent is null or { HasElements: true })
+            .Remove();
+        return document;
+    }
+
+    /// <summary>
     /// Pretty-prints compact XML into indented multi-line form with LF line endings.
     /// Preserves XML declaration when present in the original.
     /// Returns the original string unchanged for null, empty, whitespace, non-XML, or malformed XML.
@@ -23,7 +36,7 @@ public static class XmlFormatter
 
         try
         {
-            var xdoc = XDocument.Parse(rawXml);
+            var xdoc = Parse(rawXml);
             var hadDeclaration = rawXml.TrimStart().StartsWith("<?xml", StringComparison.OrdinalIgnoreCase);
 
             string result;
@@ -60,7 +73,7 @@ public static class XmlFormatter
 
         try
         {
-            var xdoc = XDocument.Parse(xml);
+            var xdoc = Parse(xml);
             var hadDeclaration = xml.TrimStart().StartsWith("<?xml", StringComparison.OrdinalIgnoreCase);
 
             // Remove elements matching by element name OR by "name" attribute value.
@@ -104,8 +117,8 @@ public static class XmlFormatter
 
         try
         {
-            var incomingDoc = XDocument.Parse(incomingXml);
-            var existingDoc = XDocument.Parse(existingXml);
+            var incomingDoc = Parse(incomingXml);
+            var existingDoc = Parse(existingXml);
 
             if (incomingDoc.Root == null || existingDoc.Root == null)
                 return Compact(incomingXml);
@@ -154,7 +167,7 @@ public static class XmlFormatter
 
         try
         {
-            var xdoc = XDocument.Parse(xml);
+            var xdoc = Parse(xml);
             var hadDeclaration = xml.TrimStart().StartsWith("<?xml", StringComparison.OrdinalIgnoreCase);
 
             string result;

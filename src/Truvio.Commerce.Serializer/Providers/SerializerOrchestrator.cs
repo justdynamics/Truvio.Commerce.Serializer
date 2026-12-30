@@ -300,7 +300,10 @@ public class SerializerOrchestrator
     private static IEnumerable<(string FileKey, string ContentPath)> ReadContentPagePaths(string modeRoot, ContentEntry entry)
     {
         var contentDir = Path.Combine(modeRoot, "_content");
-        if (string.IsNullOrEmpty(entry.AreaName) || !Directory.Exists(Path.Combine(contentDir, entry.AreaName)))
+        // Under its own name in a tree an earlier version wrote on Linux.
+        if (string.IsNullOrEmpty(entry.AreaName)
+            || !(Directory.Exists(Path.Combine(contentDir, FileNames.Folder(entry.AreaName)))
+                 || Directory.Exists(Path.Combine(contentDir, entry.AreaName))))
             return Array.Empty<(string, string)>();
 
         var area = new FileSystemStore().ReadTree(contentDir, entry.AreaName);

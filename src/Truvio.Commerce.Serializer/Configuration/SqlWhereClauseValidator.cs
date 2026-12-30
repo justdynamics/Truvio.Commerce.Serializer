@@ -1,3 +1,6 @@
+using System.Text.RegularExpressions;
+using Truvio.Commerce.Serializer.Infrastructure;
+
 namespace Truvio.Commerce.Serializer.Configuration;
 
 /// <summary>
@@ -49,68 +52,72 @@ public class SqlWhereClauseValidator
                     $"WHERE clause contains banned token '{banned}': {whereClause}");
         }
 
-        // 2. Tokenize with string literals elided — prevents false positives on literal values
-        //    like `'Admin Select Group'` (whose content would otherwise collide with identifier/keyword bans).
-        var stripped = StripStringLiterals(whereClause);
-        var tokens = stripped.Split(
-            new[] { ' ', '\t', '\n', '\r', '(', ')', ',', '=', '<', '>', '!' },
-            StringSplitOptions.RemoveEmptyEntries);
-
-        foreach (var rawToken in tokens)
+        // 2. Read the clause the way SQL Server does and check every word in it.
+        foreach (Match match in Tokens.Matches(whereClause))
         {
-            var token = rawToken.Trim().Trim('\'');
-            if (token.Length == 0) continue;
+            var token = match.Value;
+            if (match.Groups["other"].Success)
+                throw new InvalidOperationException(token == "'"
+                    ? "Unterminated string literal in WHERE clause."
+                    : $"WHERE clause is not supported from '{FileNames.Cut(whereClause[match.Index..], 20)}' (U+{(int)token[0]:X4}): {whereClause}");
 
-            // Whole-word keyword ban.
-            if (BannedKeywords.Contains(token))
-                throw new InvalidOperationException(
-                    $"WHERE clause contains banned keyword '{token}': {whereClause}");
-
-            // Identifier-like tokens (start with letter or underscore, not a parseable integer,
-            // not an operator keyword) must be in allowedColumns.
-            if (IsIdentifierLike(token) && !SafeOperatorKeywords.Contains(token))
+            if (match.Groups["name"].Success)
             {
-                if (!allowedColumns.Contains(token))
+                // [Name] or "Name" is always an identifier, whatever word is inside.
+                var close = token[^1];
+                CheckColumn(token[1..^1].Replace($"{close}{close}", close.ToString()), whereClause, allowedColumns);
+            }
+            else if (match.Groups["word"].Success)
+            {
+                if (BannedKeywords.Contains(token))
                     throw new InvalidOperationException(
-                        $"WHERE clause references unknown identifier '{token}'. " +
-                        $"Not a column on the target table. Check INFORMATION_SCHEMA. Clause: {whereClause}");
+                        $"WHERE clause contains banned keyword '{token}': {whereClause}");
+                if (!SafeOperatorKeywords.Contains(token))
+                    CheckColumn(token, whereClause, allowedColumns);
             }
         }
-    }
 
-    private static bool IsIdentifierLike(string token)
-    {
-        if (token.Length == 0) return false;
-        var c0 = token[0];
-        if (!char.IsLetter(c0) && c0 != '_') return false;
-        // Numerics are not identifiers.
-        if (int.TryParse(token, out _)) return false;
-        return true;
+        if (!HasBalancedParentheses(whereClause))
+            throw new InvalidOperationException($"WHERE clause has unbalanced parentheses: {whereClause}");
     }
 
     /// <summary>
-    /// Replace every single-quoted string literal (quotes and contents) with a single
-    /// space so downstream tokenization cannot mistake literal content for identifiers
-    /// or keywords. Throws if the clause has an unterminated literal.
+    /// True when every parenthesis outside a string literal or a quoted name is closed, in order.
+    /// A clause that closes one it did not open escapes the filter it is combined with. False as
+    /// well for a clause that cannot be read to its end.
     /// </summary>
-    private static string StripStringLiterals(string input)
+    internal static bool HasBalancedParentheses(string whereClause)
     {
-        var sb = new System.Text.StringBuilder(input.Length);
-        var inString = false;
-        foreach (var c in input)
+        var depth = 0;
+        foreach (Match match in Tokens.Matches(whereClause))
         {
-            if (c == '\'')
-            {
-                inString = !inString;
-                if (!inString) sb.Append(' '); // end of literal — emit separator
-                continue;
-            }
-            if (!inString) sb.Append(c);
+            if (match.Groups["other"].Success) return false;
+            if (match.Value == "(") depth++;
+            else if (match.Value == ")" && --depth < 0) return false;
         }
+        return depth == 0;
+    }
 
-        if (inString)
-            throw new InvalidOperationException("Unterminated string literal in WHERE clause.");
+    /// <summary>
+    /// A clause cut into the pieces SQL Server cuts it into. Splitting on a list of separators
+    /// missed the ones not on the list: it takes a no-break space, a form feed or nothing at all
+    /// (<c>1=1UNION</c>) between two words. Here whatever is not recognised is "other" and refused.
+    /// </summary>
+    private static readonly Regex Tokens = new(
+        @"(?<space>[ \t\r\n]+)
+        | (?<literal>'(?:[^']|'')*')
+        | (?<name>\[(?:[^\]]|\]\])+\]|""(?:[^""]|"""")+"")
+        | (?<word>[\p{L}_@\#][\p{L}\p{Nd}_@\#$]*)
+        | (?<number>(?:0[xX][0-9a-fA-F]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)(?![\p{L}\p{Nd}_@\#$]))
+        | (?<symbol>[()=<>!,.+\-*/%&|^~])
+        | (?<other>.)",
+        RegexOptions.Compiled | RegexOptions.Singleline | RegexOptions.IgnorePatternWhitespace | RegexOptions.CultureInvariant);
 
-        return sb.ToString();
+    private static void CheckColumn(string name, string whereClause, IReadOnlySet<string> allowedColumns)
+    {
+        if (!allowedColumns.Contains(name))
+            throw new InvalidOperationException(
+                $"WHERE clause references unknown identifier '{name}'. " +
+                $"Not a column on the target table. Check INFORMATION_SCHEMA. Clause: {whereClause}");
     }
 }

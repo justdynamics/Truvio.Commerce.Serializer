@@ -10,7 +10,7 @@ namespace Truvio.Commerce.Serializer.Infrastructure;
 public static class LogFileWriter
 {
     private const string SummaryStartMarker = "=== SERIALIZER SUMMARY ===";
-    private const string SummaryEndMarker = "=== END SUMMARY ===";
+    internal const string SummaryEndMarker = "=== END SUMMARY ===";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -69,7 +69,7 @@ public static class LogFileWriter
 
         var content = File.ReadAllText(logFile);
         var startIdx = content.IndexOf(SummaryStartMarker, StringComparison.Ordinal);
-        var endIdx = content.IndexOf(SummaryEndMarker, StringComparison.Ordinal);
+        var endIdx = IndexOfSummaryEnd(content);
 
         if (startIdx < 0 || endIdx < 0 || endIdx <= startIdx)
             return null;
@@ -78,6 +78,16 @@ public static class LogFileWriter
         var json = content[jsonStart..endIdx].Trim();
 
         return JsonSerializer.Deserialize<LogFileSummary>(json, JsonOptions);
+    }
+
+    /// <summary>
+    /// Where the summary ends, or -1. The marker counts on a line of its own only: the summary
+    /// quotes names and errors, and a line break inside those is escaped in the JSON.
+    /// </summary>
+    internal static int IndexOfSummaryEnd(string content)
+    {
+        var lineBreak = content.IndexOf($"\n{SummaryEndMarker}\n", StringComparison.Ordinal);
+        return lineBreak < 0 ? -1 : lineBreak + 1;
     }
 
     /// <summary>

@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+using System.Globalization;
 using System.Text;
 using Truvio.Commerce.Serializer.Infrastructure;
 using Truvio.Commerce.Serializer.Models;
@@ -49,7 +49,8 @@ public class FlatFileStore
         var fileName = DeduplicateFileName(sanitized, rowIdentity, usedNames);
         var filePath = Path.Combine(directory, fileName + ".yml");
 
-        var document = rowData;
+        var columns = rowData.ToDictionary(kv => kv.Key, kv => AsScalar(kv.Value));
+        var document = columns;
         if (mode is not null)
         {
             // Content ownership R1: the lifecycle rides in the header only when the predicate sets
@@ -61,7 +62,7 @@ public class FlatFileStore
             {
                 [DocumentHeader.Key] = header
             };
-            foreach (var kv in rowData)
+            foreach (var kv in columns)
                 document[kv.Key] = kv.Value;
         }
 
@@ -189,17 +190,22 @@ public class FlatFileStore
     }
 
     /// <summary>
-    /// Sanitize a file name by replacing invalid characters with underscore.
-    /// Follows FileSystemStore.SanitizeFolderName pattern.
+    /// The two column types the YAML library writes as a collection are written as the text
+    /// <see cref="TargetSchemaCache.Coerce"/> reads: binary as base64, datetimeoffset as ISO 8601.
     /// </summary>
+    private static object? AsScalar(object? value) => value switch
+    {
+        byte[] bytes => Convert.ToBase64String(bytes),
+        DateTimeOffset moment => moment.ToString("O", CultureInfo.InvariantCulture),
+        _ => value
+    };
+
+    /// <summary>The file name (without extension) of a row, see <see cref="FileNames.FileStem"/>.</summary>
     public static string SanitizeFileName(string name)
     {
-        var trimmed = name.Trim();
-        if (string.IsNullOrEmpty(trimmed))
-            return "_unnamed";
-
-        var invalid = Path.GetInvalidFileNameChars();
-        return string.Concat(trimmed.Select(c => invalid.Contains(c) ? '_' : c));
+        var stem = FileNames.FileStem(name);
+        // _meta.yml describes the table: a row of that name replaced it and was never read.
+        return stem.Equals("_meta", StringComparison.OrdinalIgnoreCase) ? stem + "_" : stem;
     }
 
     private static string DeduplicateFileName(string sanitized, string originalIdentity, HashSet<string>? usedNames)
@@ -218,8 +224,7 @@ public class FlatFileStore
         // Scope note: ORDER BY in SqlTableReader is OUT OF SCOPE for this fix
         // (deferred per RESEARCH Open Question 4 RESOLVED + checker warning W1).
         // This fix stays within DeduplicateFileName only.
-        var hashPrefix = Convert.ToHexString(
-            MD5.HashData(Encoding.UTF8.GetBytes(originalIdentity))).ToLowerInvariant()[..6];
+        var hashPrefix = FileNames.ShortHash(originalIdentity);
         for (int n = 1; n < 100_000; n++)
         {
             var candidate = $"{sanitized} [{hashPrefix}-{n}]";

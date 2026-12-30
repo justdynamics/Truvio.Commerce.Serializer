@@ -513,6 +513,7 @@ mode instead.
   are unioned with the fence's own values, never replace them. Fence excludes
   that fall under the scope path still apply.
 - A SqlTable `where` is ANDed with the fence's `where`, as `(fence) AND (scope)`.
+  Its parentheses must be balanced on their own.
 - `includeFields` must be a subset of the fence's `includeFields`.
 - `includeLanguageLayers` cannot be switched on in the scope when the fence
   has it off.

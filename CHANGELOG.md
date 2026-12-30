@@ -9,6 +9,44 @@ starts at 1.0.3-beta.
 
 ## Unreleased
 
+### Fixed
+
+- **Two pages, paragraphs or rows never end up in one file.** Two pages next to each other
+  named "Acme Inc." and "Acme Inc" shared a folder on Windows, which drops the trailing dot, and
+  two paragraphs with the same sort in one column shared a file: only the last one was in the
+  delivery. A page named `...` or `nul`, a row named `_meta` and a row named by more than 250
+  characters stopped the run or were lost as well. File names now follow the same rules on every
+  platform; a name that was an ordinary file name keeps its file.
+- **A website is read from its own folder.** With several websites in a delivery, one whose name
+  is not a folder name ("Shop: EU", stored in `Shop_ EU`) was read from the first folder
+  instead. A website that is not in a delivery with several is now an error; a delivery
+  with one website still goes to a target whose website has another name.
+- **Every text comes back from YAML as it was.** A multi-line text that starts with a line of
+  only spaces made its document unreadable; a text of only line breaks came back empty. Half an
+  emoji (a text cut by a column length) stopped the run and is now written as U+FFFD.
+- **Binary and `datetimeoffset` columns can be delivered.** They were written as a list of
+  numbers and a list of properties that no column accepts. They are now one value, base64 and
+  ISO 8601; binary lists in existing documents are still read.
+- **Rows are matched on their key columns, not on the key columns joined with `$$`.** The keys
+  ("x$$y", "z") and ("x", "y$$z") counted as one row and one of the two was lost. A leading space now
+  counts, as in SQL Server. A change that moved text from one column to the next, or changed only a
+  binary column, was reported as unchanged and skipped.
+- **A link or option value that is not a usable id no longer stops the run**
+  (`Default.aspx?ID=99999999999`). It stays as it is; a link is logged as unresolvable, which
+  strict mode reports.
+- **The WHERE check reads a clause as SQL Server does.** It missed a keyword after a no-break
+  space or directly after a number, and never checked a name in `[brackets]` or double quotes.
+  A scope's `where` can no longer close the parenthesis of the configured filter it is combined
+  with. A bracketed column name with a space (`[Customer Name]`) is now accepted.
+- **An XML setting whose value is only spaces keeps it** (a separator set to `" "`).
+- **The log viewer opens only files in the log folder**, and reads a log whose summary quotes its
+  own end marker.
+
+### Changed
+
+- A row file named by a date is named in ISO form (`2026-12-30T00_00_00.yml`), not in the
+  language of the host. The first serialize after the update renames such files.
+
 ## 1.1.1-beta
 
 ### Fixed

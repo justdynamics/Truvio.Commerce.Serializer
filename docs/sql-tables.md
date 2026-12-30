@@ -100,6 +100,14 @@ primary key. File names derive from the key values — for
 `SHOP1$$GROUP253.yml`. Less readable but works for tables without a
 natural single-column key.
 
+A file name is only a label: rows are matched on the key columns inside the
+document. Characters a file name cannot hold become `_`, a name over 200
+characters is cut and gets a short hash, and a second row with the same name
+gets a hash suffix.
+
+**Binary and `datetimeoffset` columns** are written as one text value, base64
+and ISO 8601.
+
 `nameColumn` must exist on the table and be validated against
 `INFORMATION_SCHEMA.COLUMNS` at config-load. A misspelled column fails
 loud:
@@ -241,10 +249,14 @@ Every WHERE clause is validated at config-load and at admin-UI save:
   `DELETE`, `INSERT`, `MERGE`, `EXEC`, `EXECUTE`, `DROP`, `TRUNCATE`,
   `ALTER`, `CREATE`, `GRANT`, `REVOKE`, `UNION`, `INTO`, `WAITFOR`,
   `SHUTDOWN`.
-- **Identifier check.** After stripping string literals, every
-  identifier-shaped token (starts with a letter or underscore, not a
-  known operator keyword) must match a column on the target table per
+- **Identifier check.** After stripping string literals, every word that is
+  not a known operator keyword, and every name in `[brackets]` or double
+  quotes, must match a column on the target table per
   `INFORMATION_SCHEMA.COLUMNS`.
+- **Nothing else.** Parentheses must be balanced. Only a space, a tab and a
+  line break separate words; any other character outside a string literal that
+  is not part of a word, a number or an operator (a no-break space, for
+  example) is rejected.
 - **Safe operators.** `AND`, `OR`, `NOT`, `IN`, `IS`, `NULL`, `LIKE`,
   `BETWEEN`, `TRUE`, `FALSE` pass through.
 

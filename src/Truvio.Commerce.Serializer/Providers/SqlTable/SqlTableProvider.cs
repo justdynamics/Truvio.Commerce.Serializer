@@ -590,13 +590,13 @@ public class SqlTableProvider : SerializationProviderBase
 
         if (metadata.KeyColumns.Count > 0 && yamlRows.Count > 1)
         {
-            var winnerByIdentity = new Dictionary<string, Dictionary<string, object?>>(StringComparer.OrdinalIgnoreCase);
+            var winnerByIdentity = new Dictionary<RowKey, Dictionary<string, object?>>();
             var collapsedRows = new List<Dictionary<string, object?>>(yamlRows.Count);
             var duplicateIdentities = 0;
 
             foreach (var row in yamlRows)
             {
-                var rowIdentity = _tableReader.GenerateKeyIdentity(row, metadata);
+                var rowIdentity = _tableReader.GetRowKey(row, metadata);
                 if (winnerByIdentity.TryGetValue(rowIdentity, out var winner))
                 {
                     duplicateIdentities++;
@@ -648,13 +648,12 @@ public class SqlTableProvider : SerializationProviderBase
             // snapshot is lost, so truncate is not safe on a host taking orders (see docs).
             if (raiseOnly != null)
             {
-                var targetByIdentity =
-                    new Dictionary<string, Dictionary<string, object?>>(StringComparer.OrdinalIgnoreCase);
+                var targetByIdentity = new Dictionary<RowKey, Dictionary<string, object?>>();
                 foreach (var existingRow in _tableReader.ReadAllRows(metadata.TableName))
-                    targetByIdentity[_tableReader.GenerateKeyIdentity(existingRow, metadata)] = existingRow;
+                    targetByIdentity[_tableReader.GetRowKey(existingRow, metadata)] = existingRow;
                 foreach (var yamlRow in yamlRows)
                 {
-                    var identity = _tableReader.GenerateKeyIdentity(yamlRow, metadata);
+                    var identity = _tableReader.GetRowKey(yamlRow, metadata);
                     targetByIdentity.TryGetValue(identity, out var targetRow);
                     LogRaiseOnlyDetails(raiseOnly.Apply(yamlRow, targetRow), metadata.TableName, identity, log);
                 }
@@ -689,18 +688,17 @@ public class SqlTableProvider : SerializationProviderBase
             // merge branch below, which needs per-column target values (Phase 39 D-17).
             // Engine issue #38: keyed by the same key the MERGE matches on, not by nameColumn, so
             // a payload row is compared with (and merge-filled into) the target row it writes.
-            var existingRowsByIdentity =
-                new Dictionary<string, Dictionary<string, object?>>(StringComparer.OrdinalIgnoreCase);
+            var existingRowsByIdentity = new Dictionary<RowKey, Dictionary<string, object?>>();
             foreach (var existingRow in _tableReader.ReadAllRows(metadata.TableName))
             {
-                existingRowsByIdentity[_tableReader.GenerateKeyIdentity(existingRow, metadata)] = existingRow;
+                existingRowsByIdentity[_tableReader.GetRowKey(existingRow, metadata)] = existingRow;
             }
 
             int autoIdCollisions = 0;
 
             foreach (var yamlRow in yamlRows)
             {
-                var identity = _tableReader.GenerateKeyIdentity(yamlRow, metadata);
+                var identity = _tableReader.GetRowKey(yamlRow, metadata);
 
                 // Foundry #1322: rewrite raise-only columns against the target row BEFORE the
                 // checksum, so a lower shipped counter alone reads as unchanged.
@@ -984,7 +982,7 @@ public class SqlTableProvider : SerializationProviderBase
         return columns.Count == 0 ? null : new RaiseOnlyColumns(columns);
     }
 
-    private static void LogRaiseOnlyDetails(IReadOnlyList<string> details, string tableName, string identity, Action<string>? log)
+    private static void LogRaiseOnlyDetails(IReadOnlyList<string> details, string tableName, RowKey identity, Action<string>? log)
     {
         foreach (var detail in details)
             Log($"    [{tableName}] {identity} raiseOnly {detail}", log);

@@ -312,6 +312,11 @@ public static class InlineScopeResolver
             errors.Add($"scope.includeFields {string.Join(", ", widened)} widen configured predicate '{fence.Name}' " +
                        "(runtime-only columns stay excluded unless the config opts them in).");
 
+        // Checked on its own, before it is ANDed with the configured filter: "A = 1) OR (1 = 1" is
+        // balanced once it is between the parentheses CombineWhere adds, and reads every row.
+        if (!string.IsNullOrWhiteSpace(scope.Where) && !SqlWhereClauseValidator.HasBalancedParentheses(scope.Where))
+            errors.Add($"scope.where '{scope.Where}' has unbalanced parentheses, or a character that is not supported.");
+
         if (errors.Count > 0)
             return new InlineScopeResolution(null, fence, errors);
 

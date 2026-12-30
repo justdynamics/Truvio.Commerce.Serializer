@@ -11,7 +11,6 @@ namespace Truvio.Commerce.Serializer.Providers.SqlTable;
 /// </summary>
 public class SqlTableReader
 {
-    private const string IdentitySeparator = "$$";
     private readonly ISqlExecutor _sqlExecutor;
 
     public SqlTableReader(ISqlExecutor sqlExecutor) => _sqlExecutor = sqlExecutor;
@@ -107,7 +106,7 @@ public class SqlTableReader
         if (!string.IsNullOrEmpty(metadata.NameColumn))
         {
             return row.TryGetValue(metadata.NameColumn, out var nameValue)
-                ? nameValue?.ToString()?.Trim() ?? ""
+                ? RowKey.ValueText(nameValue).Trim()
                 : "";
         }
 
@@ -117,32 +116,19 @@ public class SqlTableReader
     /// <summary>
     /// Engine issue #38: the row's identity, from its key columns only. The key columns are the
     /// resolved match key (<see cref="KeyResolution"/>: primary key, declared <c>keyColumns</c>,
-    /// unique index, or the full column tuple), sorted alphabetically (OrdinalIgnoreCase) and
-    /// joined with <c>$$</c>. NameColumn plays no part: it names the file and nothing else, so
-    /// two rows with the same name and different keys are two rows. With no key columns at all,
-    /// every column is the identity.
+    /// unique index, or the full column tuple), sorted alphabetically (OrdinalIgnoreCase).
+    /// NameColumn plays no part: it names the file and nothing else, so two rows with the same
+    /// name and different keys are two rows. With no key columns at all, every column is the
+    /// identity.
     /// </summary>
-    public string GenerateKeyIdentity(Dictionary<string, object?> row, TableMetadata metadata)
-    {
-        if (metadata.KeyColumns.Count > 0)
-        {
-            // Composite PK: sort key columns alphabetically, join values with $$
-            var sortedKeys = metadata.KeyColumns
-                .OrderBy(k => k, StringComparer.OrdinalIgnoreCase);
-
-            var parts = sortedKeys.Select(key =>
-                row.TryGetValue(key, out var val) ? val?.ToString()?.Trim() ?? "" : "");
-
-            return string.Join(IdentitySeparator, parts);
-        }
-
-        // Keyless table: use all column values as identity
-        var allParts = metadata.AllColumns
+    public RowKey GetRowKey(Dictionary<string, object?> row, TableMetadata metadata) =>
+        new((metadata.KeyColumns.Count > 0 ? metadata.KeyColumns : metadata.AllColumns)
             .OrderBy(c => c, StringComparer.OrdinalIgnoreCase)
-            .Select(col => row.TryGetValue(col, out var val) ? val?.ToString()?.Trim() ?? "" : "");
+            .Select(c => row.TryGetValue(c, out var value) ? value : null));
 
-        return string.Join(IdentitySeparator, allParts);
-    }
+    /// <summary><see cref="GetRowKey"/> as a label, for a file name. Not unique: compare the key itself.</summary>
+    public string GenerateKeyIdentity(Dictionary<string, object?> row, TableMetadata metadata) =>
+        GetRowKey(row, metadata).ToString();
 
     /// <summary>
     /// Calculate MD5 checksum for change detection (D-15).
@@ -178,15 +164,11 @@ public class SqlTableReader
         var sortedColumns = columnsToUse.OrderBy(c => c, StringComparer.OrdinalIgnoreCase);
 
         var sb = new StringBuilder();
-        var first = true;
         foreach (var col in sortedColumns)
         {
-            if (!first) sb.Append('|');
-            first = false;
+            // The length before each value keeps "a|TWO=b" in one column apart from "a" and "b" in two.
             var value = row.TryGetValue(col, out var v) ? NormalizeValue(v) : "";
-            sb.Append(col.ToUpperInvariant());
-            sb.Append('=');
-            sb.Append(value);
+            sb.Append(col.ToUpperInvariant()).Append('=').Append(value.Length).Append(':').Append(value);
         }
 
         return Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(sb.ToString()))).ToLowerInvariant();
@@ -198,10 +180,12 @@ public class SqlTableReader
     /// </summary>
     private static string NormalizeValue(object? v)
     {
-        if (v is null) return "";
         if (v is bool b) return b ? "true" : "false";
+        // Whole seconds: a column type on the target can hold a coarser fraction than the source.
+        if (v is DateTime d) v = d.AddTicks(-(d.Ticks % TimeSpan.TicksPerSecond));
+        if (v is DateTimeOffset o) v = o.AddTicks(-(o.Ticks % TimeSpan.TicksPerSecond));
         // Whitespace-only strings normalize to empty (matches DW Deployment tool)
-        var s = v.ToString() ?? "";
+        var s = RowKey.ValueText(v);
         return string.IsNullOrWhiteSpace(s) ? "" : s;
     }
 }
