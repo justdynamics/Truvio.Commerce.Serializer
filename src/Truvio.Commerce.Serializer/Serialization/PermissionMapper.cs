@@ -23,6 +23,8 @@ public class PermissionMapper
 
     private readonly Action<string>? _log;
     private Dictionary<string, int>? _groupNameCache;
+    private Dictionary<string, List<int>> _sharedGroupNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _reportedSharedGroupNames = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Entities whose permission set could not be applied cleanly because a referenced group did
@@ -130,6 +132,11 @@ public class PermissionMapper
             {
                 if (groupCache.TryGetValue(perm.Owner, out var groupId))
                 {
+                    // A permission names its group by name. With two groups of that name the
+                    // first one gets it, which may be the wrong one: say so, once per name.
+                    if (_sharedGroupNames.TryGetValue(perm.Owner, out var ids) && _reportedSharedGroupNames.Add(perm.Owner))
+                        Log($"WARNING: {ids.Count} user groups are named '{perm.Owner}' (ids {string.Join(", ", ids)}). " +
+                            $"Permissions for '{perm.Owner}' go to group {groupId}. Rename the others so the name says which group is meant.");
                     permissionService.SetPermission(groupId.ToString(), identifier, level);
                     Log($"Applied {perm.Owner} (group ID={groupId}) = {perm.Level} on {entityName.ToLowerInvariant()} {entityId}");
                 }
@@ -165,18 +172,32 @@ public class PermissionMapper
         if (_groupNameCache != null)
             return _groupNameCache;
 
-        _groupNameCache = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var groups = UserManagementServices.UserGroups.GetGroups();
-        foreach (var group in groups)
-        {
-            if (!string.IsNullOrEmpty(group.Name) && !_groupNameCache.ContainsKey(group.Name))
-            {
-                _groupNameCache[group.Name] = group.ID;
-            }
-        }
+        (_groupNameCache, _sharedGroupNames) = GroupIdsByName(groups.Select(g => (g.Name, g.ID)));
 
         Log($"Built group name cache: {_groupNameCache.Count} group(s)");
         return _groupNameCache;
+    }
+
+    /// <summary>
+    /// Group ids by name, ignoring case; the first group with a name has it. <c>Shared</c> holds
+    /// every name that more than one group has, with all their ids.
+    /// </summary>
+    internal static (Dictionary<string, int> ByName, Dictionary<string, List<int>> Shared) GroupIdsByName(
+        IEnumerable<(string? Name, int Id)> groups)
+    {
+        var all = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, id) in groups)
+        {
+            if (string.IsNullOrEmpty(name)) continue;
+            if (!all.TryGetValue(name, out var ids))
+                all[name] = ids = new List<int>();
+            ids.Add(id);
+        }
+
+        return (
+            all.ToDictionary(g => g.Key, g => g.Value[0], StringComparer.OrdinalIgnoreCase),
+            all.Where(g => g.Value.Count > 1).ToDictionary(g => g.Key, g => g.Value, StringComparer.OrdinalIgnoreCase));
     }
 
     /// <summary>

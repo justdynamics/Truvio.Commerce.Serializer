@@ -28,19 +28,6 @@ public class InternalLinkResolver
     private int _paragraphUnresolvedCount;
 
     /// <summary>
-    /// Boundary-aware regex: matches Default.aspx?ID=NNN optionally followed by #PPP.
-    /// Group 1 = prefix (Default.aspx?ID=), Group 2 = page ID digits,
-    /// Group 3 = full fragment (#PPP), Group 4 = paragraph ID digits.
-    /// Greedy [0-9]+ naturally captures the full number. Not \d, which also matches the digits of
-    /// other scripts, and those do not parse; a number too large for an id does not either, so a
-    /// match is never assumed to be an id.
-    /// IgnoreCase handles default.aspx?id= variants.
-    /// </summary>
-    private static readonly Regex InternalLinkPattern = new(
-        @"(Default\.aspx\?ID=)([0-9]+)(#([0-9]+))?",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    /// <summary>
     /// Matches JSON "SelectedValue": "NNN" patterns in ButtonEditor serialized values.
     /// Group 1 = prefix ("SelectedValue": "), Group 2 = digits, Group 3 = closing quote.
     /// </summary>
@@ -304,8 +291,17 @@ public class InternalLinkResolver
             return match.Value;
         });
 
-        return InternalLinkPattern.Replace(fieldValue, match =>
+        var text = fieldValue;
+        return InternalLinks.Pattern.Replace(fieldValue, match =>
         {
+            // A link with a host in front is a link to that host. Its id is not one of this
+            // delivery's source ids, so it is neither mapped nor reported.
+            if (InternalLinks.HasHost(text, match.Index))
+            {
+                _log?.Invoke($"  Link with a host left unchanged: {match.Value}{Where()}");
+                return match.Value;
+            }
+
             var hasFragment = match.Groups[4].Success;
             if (!int.TryParse(match.Groups[2].Value, out var sourcePageId))
             {

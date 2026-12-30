@@ -41,4 +41,12 @@ public record TableMetadata
     /// </summary>
     [YamlDotNet.Serialization.YamlIgnore]
     public IReadOnlyList<string> RaiseOnlyColumns { get; init; } = [];
+
+    /// <summary>
+    /// The text columns whose collation is case-sensitive or binary. When a key column is one of
+    /// them, "ABC" and "abc" are two rows in this database. Read from the live table, never from
+    /// a document.
+    /// </summary>
+    [YamlDotNet.Serialization.YamlIgnore]
+    public IReadOnlySet<string> CaseSensitiveColumns { get; init; } = new HashSet<string>();
 }

@@ -79,8 +79,39 @@ public class DataGroupMetadataReader
             KeyColumns = keyColumns,
             IdentityColumns = identityColumns,
             AllColumns = allColumns,
-            ColumnDefinitions = columnDefinitions
+            ColumnDefinitions = columnDefinitions,
+            CaseSensitiveColumns = QueryCaseSensitiveColumns(tableName)
         };
+    }
+
+    /// <summary>The text columns of a table whose collation tells "ABC" and "abc" apart.</summary>
+    private HashSet<string> QueryCaseSensitiveColumns(string tableName)
+    {
+        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cb = new CommandBuilder();
+        cb.Add($"SELECT COLUMN_NAME, COLLATION_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = '{tableName}' AND COLLATION_NAME IS NOT NULL");
+
+        using var reader = _sqlExecutor.ExecuteReader(cb);
+        while (reader.Read())
+        {
+            if (reader["COLLATION_NAME"] is string collation && IsCaseSensitive(collation)
+                && reader["COLUMN_NAME"] is string column)
+                columns.Add(column);
+        }
+
+        return columns;
+    }
+
+    /// <summary>
+    /// True for a collation that compares case-sensitively: one with <c>_CS</c> in its name
+    /// (<c>Latin1_General_CS_AS</c>) or a binary one (<c>Latin1_General_BIN2</c>).
+    /// </summary>
+    internal static bool IsCaseSensitive(string collation)
+    {
+        var parts = collation.Split('_');
+        return parts.Contains("CS", StringComparer.OrdinalIgnoreCase)
+            || parts.Contains("BIN", StringComparer.OrdinalIgnoreCase)
+            || parts.Contains("BIN2", StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>

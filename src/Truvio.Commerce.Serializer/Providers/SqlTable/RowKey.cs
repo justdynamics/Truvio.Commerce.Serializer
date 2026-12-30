@@ -13,10 +13,20 @@ public sealed class RowKey : IEquatable<RowKey>
     private const string LabelSeparator = "$$";
     private readonly string[] _values;
 
-    public RowKey(IEnumerable<object?> values) => _values = values.Select(ValueText).ToArray();
+    private readonly StringComparer _comparer;
+
+    /// <param name="caseSensitive">
+    /// True when a key column has a case-sensitive or binary collation
+    /// (<see cref="Models.TableMetadata.CaseSensitiveColumns"/>): "ABC" and "abc" are then two rows.
+    /// </param>
+    public RowKey(IEnumerable<object?> values, bool caseSensitive = false)
+    {
+        _values = values.Select(ValueText).ToArray();
+        _comparer = caseSensitive ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+    }
 
     public bool Equals(RowKey? other) =>
-        other is not null && _values.Select(Comparable).SequenceEqual(other._values.Select(Comparable), StringComparer.OrdinalIgnoreCase);
+        other is not null && _values.Select(Comparable).SequenceEqual(other._values.Select(Comparable), _comparer);
 
     public override bool Equals(object? obj) => Equals(obj as RowKey);
 
@@ -24,7 +34,7 @@ public sealed class RowKey : IEquatable<RowKey>
     {
         var hash = new HashCode();
         foreach (var value in _values)
-            hash.Add(Comparable(value), StringComparer.OrdinalIgnoreCase);
+            hash.Add(Comparable(value), _comparer);
         return hash.ToHashCode();
     }
 
