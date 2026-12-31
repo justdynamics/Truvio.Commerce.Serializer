@@ -105,6 +105,16 @@ document. Characters a file name cannot hold become `_`, a name over 200
 characters is cut and gets a short hash, and a second row with the same name
 gets a hash suffix.
 
+**How two keys are compared.** Key values are compared one by one, ignoring
+case and trailing spaces, as SQL Server does with its usual collations. When
+a key column has a case-sensitive or binary collation (`_CS` or `_BIN` in its
+name), case counts: "ABC" and "abc" are two rows. Two things SQL Server
+treats as equal under a usual collation are different keys here: `Straße` and
+`Strasse`, and an `é` written as one character and as `e` plus an accent. The
+write itself is a `MERGE` on the key, so the database still updates the row
+it sees as the same one; only the count in the log (a row reported as created
+that was updated) can differ.
+
 **Binary and `datetimeoffset` columns** are written as one text value, base64
 and ISO 8601.
 

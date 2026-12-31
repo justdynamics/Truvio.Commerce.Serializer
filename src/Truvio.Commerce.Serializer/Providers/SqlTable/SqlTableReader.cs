@@ -121,10 +121,14 @@ public class SqlTableReader
     /// name and different keys are two rows. With no key columns at all, every column is the
     /// identity.
     /// </summary>
-    public RowKey GetRowKey(Dictionary<string, object?> row, TableMetadata metadata) =>
-        new((metadata.KeyColumns.Count > 0 ? metadata.KeyColumns : metadata.AllColumns)
-            .OrderBy(c => c, StringComparer.OrdinalIgnoreCase)
-            .Select(c => row.TryGetValue(c, out var value) ? value : null));
+    public RowKey GetRowKey(Dictionary<string, object?> row, TableMetadata metadata)
+    {
+        var columns = metadata.KeyColumns.Count > 0 ? metadata.KeyColumns : metadata.AllColumns;
+        return new(
+            columns.OrderBy(c => c, StringComparer.OrdinalIgnoreCase)
+                .Select(c => row.TryGetValue(c, out var value) ? value : null),
+            caseSensitive: columns.Any(metadata.CaseSensitiveColumns.Contains));
+    }
 
     /// <summary><see cref="GetRowKey"/> as a label, for a file name. Not unique: compare the key itself.</summary>
     public string GenerateKeyIdentity(Dictionary<string, object?> row, TableMetadata metadata) =>

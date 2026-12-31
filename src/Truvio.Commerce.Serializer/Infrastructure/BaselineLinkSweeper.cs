@@ -30,10 +30,6 @@ public record SweepResult(IReadOnlyList<UnresolvedLink> Unresolved, int Resolved
 /// </summary>
 public class BaselineLinkSweeper
 {
-    private static readonly Regex InternalLinkPattern = new(
-        @"(Default\.aspx\?ID=)([0-9]+)(#([0-9]+))?",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
     private static readonly Regex SelectedValuePattern = new(
         @"(""SelectedValue"":\s*"")([0-9]+)("")",
         RegexOptions.Compiled);
@@ -171,8 +167,10 @@ public class BaselineLinkSweeper
     {
         if (string.IsNullOrEmpty(value)) return;
 
-        foreach (Match m in InternalLinkPattern.Matches(value))
+        foreach (Match m in Serialization.InternalLinks.Pattern.Matches(value))
         {
+            // A link with a host in front points at that host, not at a page of this baseline.
+            if (Serialization.InternalLinks.HasHost(value, m.Index)) continue;
             if (!int.TryParse(m.Groups[2].Value, out var pageId)) continue;
             if (!validIds.Contains(pageId))
             {

@@ -117,6 +117,9 @@ with a `permissions` section in YAML:
    YAML describes and no residual denies drift in over successive runs.
 2. **Each entry is resolved.** Roles resolve by name directly. Groups
    resolve by name against the target's user-group table (case-insensitive).
+   When two groups on the target have the name, the first one gets the
+   permission and the log has a `WARNING` that lists the ids, which strict
+   mode fails on. Rename one of the groups.
 3. **Resolved entries are applied** at their exact identifier, including any
    `subName` scope. The target's DW permission machinery writes the
    resulting (owner-id, level) row.

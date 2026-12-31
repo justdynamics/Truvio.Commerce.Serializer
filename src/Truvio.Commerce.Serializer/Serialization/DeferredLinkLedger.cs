@@ -96,14 +96,28 @@ public static class DeferredLinkLedger
         // Engine issue #32: a CheckboxList option field over page ids stores "12,38,40".
         if (Regex.IsMatch(value, @"^\s*\d+(\s*,\s*\d+)*\s*$"))
             return Regex.Replace(value, $@"(?<!\d){sourceId}(?!\d)", targetId.ToString());
-        value = Regex.Replace(value, $@"(Default\.aspx\?ID=){sourceId}(?!\d)", $"${{1}}{targetId}", RegexOptions.IgnoreCase);
+        var text = value;
+        value = InternalLinks.Pattern.Replace(value, match =>
+            int.TryParse(match.Groups[2].Value, out var id) && id == sourceId && !InternalLinks.HasHost(text, match.Index)
+                ? match.Groups[1].Value + targetId + match.Groups[3].Value
+                : match.Value);
         value = Regex.Replace(value, $@"(""SelectedValue"":\s*""){sourceId}("")", $"${{1}}{targetId}$2");
         return value;
     }
 
+    /// <summary>
+    /// The parts of a locator. The field name is the last part and is taken whole, so a field
+    /// name with a <c>|</c> in it still names its field.
+    /// </summary>
+    internal static string[] SplitLocator(string locator)
+    {
+        var kind = locator.Split('|', 2)[0];
+        return locator.Split('|', kind switch { "item" => 4, "propitem" => 3, _ => 2 });
+    }
+
     private static bool ApplyRecord(DeferredLinkRecord record, int targetId, DerivedColumnGuard guard)
     {
-        var parts = record.Locator.Split('|');
+        var parts = SplitLocator(record.Locator);
         switch (parts[0])
         {
             case "item":

@@ -171,12 +171,13 @@ block so the row binds by GUID on any host. See
 Two compiled regexes drive both sweep and resolve:
 
 ```csharp
-// Matches "Default.aspx?ID=NNN" optionally followed by "#PPP"
-// Group 1 = "Default.aspx?ID="
+// Matches "Default.aspx?ID=NNN" optionally followed by "#PPP", with or without
+// other parameters before the id ("Default.aspx?AreaID=1&ID=NNN")
+// Group 1 = everything up to and including "ID="
 // Group 2 = page ID digits
 // Group 3 = full fragment "#PPP"
 // Group 4 = paragraph ID digits
-(Default\.aspx\?ID=)(\d+)(#(\d+))?
+(?:(?<![\w.\-])|(?<=%2[Ff]))(Default\.aspx\?(?:[^\s"'<>#&=]+=[^\s"'<>#&]*&(?:amp;)?)*?ID=)([0-9]+)(#([0-9]+))?
 
 // Matches `"SelectedValue": "NNN"` in ButtonEditor JSON
 // Group 1 = `"SelectedValue": "`
@@ -187,8 +188,19 @@ Two compiled regexes drive both sweep and resolve:
 
 The first regex is case-insensitive (`IgnoreCase`), so
 `default.aspx?id=121`, `Default.aspx?ID=121`, and
-`DEFAULT.aspx?ID=121` all match. Greedy `\d+` captures the full number,
+`DEFAULT.aspx?ID=121` all match. Greedy `[0-9]+` captures the full number,
 so `ID=1` doesn't corrupt `ID=12` — there's no boundary ambiguity.
+
+What is not a link to a page of this website, and is left as it is without a
+warning:
+
+- **A link with a host in front**: `https://partner.example/Default.aspx?ID=5`
+  or `//cdn.example/Default.aspx?ID=5`. Its id belongs to that host. This also
+  holds for the website's own host name, which differs per environment anyway:
+  write a link to a page of the website without a host.
+- **Another file**: `MyDefault.aspx?ID=5`.
+- **Another parameter**: `Default.aspx?GroupID=5`. The page id is the parameter
+  named `ID`, wherever it stands in the query.
 
 ## Raw numeric IDs
 

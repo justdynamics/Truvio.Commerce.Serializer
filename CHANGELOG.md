@@ -41,9 +41,24 @@ starts at 1.0.3-beta.
 - **An XML setting whose value is only spaces keeps it** (a separator set to `" "`).
 - **The log viewer opens only files in the log folder**, and reads a log whose summary quotes its
   own end marker.
+- **A link to another host is left as it is** (#89). `https://partner.example/Default.aspx?ID=5`
+  and `MyDefault.aspx?ID=5` were read as links to page 5 of this website: the id was mapped, or
+  reported as a missing page, which failed a serialize and a strict delivery.
+- **A link with another parameter before the id is rewritten** (#89).
+  `Default.aspx?AreaID=1&ID=12` kept the id of the source.
+- **Two websites that would share a folder fail the serialize** (#89). The folder of a website
+  is its name made safe for a file system, so "Shop/EU" and "Shop:EU", or two websites both named
+  "Shop", wrote into one folder and were delivered as one website. Rename one of them.
+- **Two user groups with one name are reported** (#89). A permission names its group by name
+  and the first group with that name gets it. That is now a warning, which strict mode fails on.
+- **Keys that differ only in case are two rows when the key column says so** (#89). With a
+  case-sensitive or binary collation on a key column, "ABC" and "abc" were merged into one row
+  and one of the two was not delivered.
 
 ### Changed
 
+- A link written with a host is no longer checked or rewritten, also when the host is this
+  website's own. Write a link to a page of the website without a host (`Default.aspx?ID=12`).
 - A row file named by a date is named in ISO form (`2026-12-30T00_00_00.yml`), not in the
   language of the host. The first serialize after the update renames such files.
 

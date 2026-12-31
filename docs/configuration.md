@@ -363,7 +363,7 @@ table `ItemType_<type>`), with the source's list id in the paragraph's
 | `name` | string (required) | Unique human-readable name. Shows in logs and admin UI. |
 | `providerType` | `"Content"` | Routes to `ContentProvider`. |
 | `areaId` | int (required) | DW area ID containing the content tree. Must exist on source. |
-| `path` | string | Root path for the predicate. `/` includes everything under the area. Case-insensitive. |
+| `path` | string | Root path for the predicate. `/` includes everything under the area. Case-insensitive. A path is the menu texts from the root joined with `/`, so it cannot tell a page named `A/B Testing` from a page `B Testing` under `A`: `/A` also selects the first. Select such a page with `pageUniqueIds` instead. |
 | `pageId` | int | Optional page ID hint for the content-tree picker in the admin UI. |
 | `excludes` | list of strings | Paths to exclude. Case-insensitive, with path-boundary matching so `/Home` does not exclude `/HomePage`. |
 | `excludeFields` | list of strings | Item-type field names to strip from serialization. Applies to all items touched by the predicate. |

@@ -111,6 +111,12 @@ public class SerializerOrchestrator
                 results.Add(result);
         }
 
+        foreach (var message in SharedWebsiteFolders(results.Select(r => r.Entry).OfType<ContentEntry>()))
+        {
+            errors.Add(message);
+            log?.Invoke($"ERROR: {message}");
+        }
+
         int stale = 0;
         if (manifestWriter != null || manifestCleaner != null)
         {
@@ -295,6 +301,23 @@ public class SerializerOrchestrator
             manifest.ExcludeXmlElementsByType.Count > 0 ? manifest.ExcludeXmlElementsByType : null,
             isScoped: true);
     }
+
+    /// <summary>
+    /// One message for every folder that more than one website of a run writes to. The folder of
+    /// a website is its name made safe for a file system, so "Shop/EU" and "Shop:EU", or two
+    /// websites both named "Shop", get the same one: the second overwrites the first's website
+    /// document and the pages of both are delivered as one website.
+    /// </summary>
+    internal static IEnumerable<string> SharedWebsiteFolders(IEnumerable<ContentEntry> entries) =>
+        entries
+            .Where(e => !string.IsNullOrEmpty(e.AreaName))
+            .GroupBy(e => FileNames.Folder(e.AreaName), StringComparer.OrdinalIgnoreCase)
+            .Select(folder => (Folder: folder.Key, Websites: folder.GroupBy(e => e.AreaId).Select(w => w.First()).ToList()))
+            .Where(folder => folder.Websites.Count > 1)
+            .Select(folder =>
+                $"Websites {string.Join(" and ", folder.Websites.Select(w => $"'{w.AreaName}' (area {w.AreaId})"))} " +
+                $"write to the same folder '{folder.Folder}', so their pages would be delivered as one website. " +
+                "Rename one of them and serialize again.");
 
     /// <summary>(page.yml manifest key, menu-text content path) for every page of a Content entry's area tree.</summary>
     private static IEnumerable<(string FileKey, string ContentPath)> ReadContentPagePaths(string modeRoot, ContentEntry entry)
